@@ -1,24 +1,22 @@
 package com.futurecoders.intellidrawsolver.ui.screens.result
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.*
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,7 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
@@ -35,9 +33,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
@@ -45,13 +40,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.futurecoders.intellidrawsolver.data.model.SolutionResponse
 import com.futurecoders.intellidrawsolver.data.model.SolutionStep
-import com.futurecoders.intellidrawsolver.ui.theme.AccentGreen
-import com.futurecoders.intellidrawsolver.ui.theme.HighlightColor
-import com.futurecoders.intellidrawsolver.ui.theme.IntelliDrawSolverTheme
-import com.futurecoders.intellidrawsolver.ui.theme.PrimaryBlue
-import com.futurecoders.intellidrawsolver.ui.theme.StepCardBg
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.futurecoders.intellidrawsolver.ui.theme.*
 
 @Composable
 fun ResultScreen(
@@ -60,268 +49,338 @@ fun ResultScreen(
 ) {
     val uiState = viewModel.uiState
 
+    // Background Gradient for the whole screen
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(SurfaceLight, Color.White)
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF9FAFB)) // 使用新设计的背景色
+            .background(bgBrush)
     ) {
-        // 根据UI状态显示不同内容
         when (uiState) {
-            is ResultUiState.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = PrimaryBlue)
-                }
-            }
-            is ResultUiState.Success -> {
-                ResultSuccessContent(solution = uiState.solution, onNavigateUp = onNavigateUp)
-            }
-            is ResultUiState.Error -> {
-                Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "加载失败: ${uiState.message}",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
+            is ResultUiState.Loading -> LoadingView()
+            is ResultUiState.Success -> SuccessView(uiState.solution, onNavigateUp)
+            is ResultUiState.Error -> ErrorView(uiState.message, onNavigateUp)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ResultSuccessContent(
-    solution: SolutionResponse,
-    onNavigateUp: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 修复点1：将 solution.problemTitle 传递给 TopAppBar
-        TopAppBar(problemTitle = solution.problemTitle, onNavigateUp = onNavigateUp)
+fun SuccessView(solution: SolutionResponse, onNavigateUp: () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Main Content List
+        LazyColumn(
+            contentPadding = PaddingValues(top = 300.dp, bottom = 32.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item {
+                Text(
+                    text = "解题步骤",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextDark,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                )
+            }
+            itemsIndexed(solution.solutionSteps) { index, step ->
+                TimelineStepItem(
+                    step = step,
+                    isLast = index == solution.solutionSteps.lastIndex,
+                    onClick = { /* Jump to timestamp */ }
+                )
+            }
+        }
 
-        VideoPlayer(
-            videoUrl = solution.solutionVideoUrl,
+        // Floating Header Area (Video Player)
+        // Stays at top but scrolls underneath? No, let's keep it fixed at top for now, simpler.
+        // Actually, let's make it a fixed header.
+        Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(220.dp)
-                .padding(16.dp)
-        )
+                .background(Color.Transparent) // Transparent to show background
+        ) {
+            // New Top Bar
+            TopAppBar(
+                title = { Text(solution.problemTitle, maxLines = 1, style = MaterialTheme.typography.titleMedium) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateUp) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+            )
+            
+            // Floating Video Card
+            VideoPlayerCard(
+                videoUrl = solution.solutionVideoUrl,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+                    .height(200.dp)
+                    .shadow(16.dp, RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.Black)
+            )
+        }
+    }
+}
 
-        SolutionStepsList(
-            steps = solution.solutionSteps,
-            onStepClick = { timestamp ->
-                // TODO: 在这里处理视频跳转逻辑
-            },
-            modifier = Modifier.weight(1f)
+
+
+@Preview
+@Composable
+fun ResultPreview() {
+    IntelliDrawSolverTheme {
+        SuccessView(
+            SolutionResponse(
+                problemTitle = "示例子题目", 
+                solutionVideoUrl = "",
+                solutionSteps = listOf(
+                    SolutionStep(1, "第一步解析内容...", 0),
+                    SolutionStep(2, "第二步解析内容...", 5000)
+                )
+            ), 
+            {}
         )
     }
 }
 
-// 修复点2：TopAppBar 函数现在接收 problemTitle 参数
 @Composable
-private fun TopAppBar(problemTitle: String, onNavigateUp: () -> Unit) {
-    val techGradient = Brush.linearGradient(
-        colors = listOf(PrimaryBlue.copy(0.8f), PrimaryBlue.copy(0.2f))
-    )
-    Box(
+fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onClick: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(techGradient)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 24.dp)
+            .clickable(onClick = onClick)
     ) {
-        IconButton(onClick = onNavigateUp, modifier = Modifier.align(Alignment.CenterStart)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-        }
-        Text(
-            text = problemTitle, // 修复点3：使用从参数传递过来的标题
-            color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.Center)
-        )
-        Row(
-            modifier = Modifier.align(Alignment.CenterEnd),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ActionIcon(icon = Icons.Default.BookmarkBorder, description = "收藏") { /* TODO */ }
-            ActionIcon(icon = Icons.Default.Download, description = "下载") { /* TODO */ }
-            ActionIcon(icon = Icons.Default.Share, description = "分享") { /* TODO */ }
-        }
-    }
-}
-
-@Composable
-private fun ActionIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
-    var isClicked by remember { mutableStateOf(false) }
-    val iconSize by animateDpAsState(if (isClicked) 28.dp else 24.dp, label = "iconSize")
-    val coroutineScope = rememberCoroutineScope()
-
-    IconButton(
-        onClick = {
-            isClicked = true
-            onClick()
-            coroutineScope.launch {
-                delay(100)
-                isClicked = false
+        // Timeline Line
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .border(2.dp, TechBlue, CircleShape)
+                    .background(SurfaceLight, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${step.stepNumber}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TechBlue,
+                    fontWeight = FontWeight.Bold
+                )
             }
-        },
-        modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(0.1f))
-    ) {
-        Icon(imageVector = icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(iconSize))
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(80.dp) // Minimum height
+                        .background(TechBlue.copy(alpha = 0.2f))
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        // Content Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = step.stepText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextDark,
+                    lineHeight = 24.sp
+                )
+                
+                // Timestamp pill (Optional)
+                if (step.videoTimestamp > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.PlayCircle,
+                            contentDescription = null,
+                            tint = TechBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "跳转至视频",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TechBlue
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun VideoPlayer(
-    videoUrl: String,
-    modifier: Modifier = Modifier,
-    lifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current
-) {
+fun VideoPlayerCard(videoUrl: String, modifier: Modifier = Modifier) {
     if (LocalInspectionMode.current) {
-        Box(
-            modifier = modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.Black.copy(0.8f))
-                .border(
-                    width = 2.dp,
-                    brush = Brush.linearGradient(listOf(AccentGreen, PrimaryBlue)),
-                    shape = RoundedCornerShape(16.dp)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("视频播放器", color = Color.White)
+        Box(modifier = modifier.background(Color.DarkGray), contentAlignment = Alignment.Center) {
+            Text("Video Player", color = Color.White)
         }
         return
     }
-
+    
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    
     val exoPlayer = remember(videoUrl) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(videoUrl))
             prepare()
         }
     }
-
+    
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.release()
-        }
+        onDispose { exoPlayer.release() }
     }
-
+    
     AndroidView(
         factory = { PlayerView(it).apply { player = exoPlayer } },
-        modifier = modifier.clip(RoundedCornerShape(16.dp))
-    )
-}
-
-
-@Composable
-private fun SolutionStepsList(steps: List<SolutionStep>, onStepClick: (Long) -> Unit, modifier: Modifier = Modifier) {
-    var selectedStepId by remember { mutableIntStateOf(-1) }
-
-    LazyColumn(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 32.dp)
-    ) {
-        item {
-            Text(
-                text = "详细解题步骤",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = PrimaryBlue,
-                modifier = Modifier.padding(vertical = 16.dp)
-            )
-        }
-
-        items(steps, key = { it.stepNumber }) { step ->
-            SolutionStepCard(
-                step = step,
-                isSelected = selectedStepId == step.stepNumber,
-                onClick = {
-                    selectedStepId = step.stepNumber
-                    onStepClick(step.videoTimestamp)
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun SolutionStepCard(step: SolutionStep, isSelected: Boolean, onClick: () -> Unit) {
-    val cardElevation by animateDpAsState(if (isSelected) 8.dp else 2.dp, label = "cardElevation")
-
-    Card(
-        modifier = Modifier.fillMaxWidth().shadow(cardElevation, RoundedCornerShape(12.dp)).clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = if (isSelected) HighlightColor else StepCardBg),
-        border = BorderStroke(width = if (isSelected) 2.dp else 0.dp, color = if (isSelected) AccentGreen else Color.Transparent)
-    ) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
-            Box(
-                modifier = Modifier.size(28.dp).clip(CircleShape).background(if (isSelected) AccentGreen else PrimaryBlue.copy(0.1f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "${step.stepNumber}",
-                    color = if (isSelected) Color.White else PrimaryBlue,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = step.stepText,
-                color = Color(0xFF1E293B),
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
-                modifier = Modifier.weight(1f)
-            )
-            AnimatedVisibility(visible = isSelected, enter = fadeIn(), exit = fadeOut()) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "选中",
-                    tint = AccentGreen,
-                    modifier = Modifier.size(20.dp).align(Alignment.CenterVertically)
-                )
-            }
-        }
-    }
-}
-
-@Preview(showBackground = true, name = "成功状态预览")
-@Composable
-fun ResultScreenSuccessPreview() {
-    val fakeSolution = SolutionResponse(
-        problemTitle = "证明平行四边形对角相等",
-        solutionSteps = listOf(
-            SolutionStep(1, "连接AC，构造辅助线。因为四边形是平行四边形，所以AB平行且等于CD，AD平行且等于BC。", 1000L),
-            SolutionStep(2, "在△ABC和△CDA中，AB=CD，BC=AD，AC=CA（公共边），所以△ABC≌△CDA（SSS）。", 3500L),
-            SolutionStep(3, "由全等可知，∠B=∠D，∠BAC=∠DCA，∠BCA=∠DAC，即平行四边形对角相等、内错角相等。", 6200L)
-        ),
-        solutionVideoUrl = "http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     )
-    IntelliDrawSolverTheme {
-        ResultSuccessContent(solution = fakeSolution, onNavigateUp = {})
-    }
 }
 
-@Preview(showBackground = true, name = "加载状态预览")
 @Composable
-fun ResultScreenLoadingPreview() {
-    IntelliDrawSolverTheme {
-        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF9FAFB)), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = PrimaryBlue)
+fun LoadingView() {
+    // 加载阶段文字
+    val loadingSteps = listOf(
+        "正在上传图片...",
+        "AI 正在识别题目...",
+        "AI 正在思考解法...",
+        "正在生成解题步骤...",
+        "正在渲染动画视频..."
+    )
+    
+    // 当前显示的步骤索引，每隔一段时间切换
+    var currentStep by remember { mutableIntStateOf(0) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    
+    // 定时更新步骤和时间
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(3000) // 每3秒切换一次步骤
+            currentStep = (currentStep + 1).coerceAtMost(loadingSteps.size - 1)
+        }
+    }
+    
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            elapsedSeconds++
+        }
+    }
+    
+    // 呼吸动画
+    val infiniteTransition = rememberInfiniteTransition(label = "loading")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse"
+    )
+    
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(BgGradientStart, BgGradientEnd)
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(32.dp)
+        ) {
+            // 主标题
+            Text(
+                text = "🧠 AI 解题中",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Bold
+                ),
+                color = Color.White
+            )
+            
+            Spacer(modifier = Modifier.height(32.dp))
+            
+            // 进度圈
+            CircularProgressIndicator(
+                color = TechCyan,
+                strokeWidth = 4.dp,
+                modifier = Modifier
+                    .size(80.dp)
+                    .graphicsLayer { this.alpha = alpha }
+            )
+            
+            Spacer(modifier = Modifier.height(32.dp))
+            
+            // 当前步骤文字（带动画切换）
+            AnimatedContent(
+                targetState = currentStep,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(300)) togetherWith
+                    fadeOut(animationSpec = tween(300))
+                },
+                label = "step"
+            ) { step ->
+                Text(
+                    text = loadingSteps[step],
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TechCyan
+                )
+            }
+            
+            Spacer(modifier = Modifier.height(16.dp))
+            
+            // 已用时间
+            Text(
+                text = "已等待 ${elapsedSeconds} 秒",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.6f)
+            )
+            
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            // 预估时间提示
+            Text(
+                text = "首次解题通常需要 30-60 秒，请耐心等待",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.4f)
+            )
         }
     }
 }
+
+@Composable
+fun ErrorView(message: String, onNavigateUp: () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            Text("出错了", style = MaterialTheme.typography.titleLarge, color = ErrorRed)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(message, color = TextGray)
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(onClick = onNavigateUp, colors = ButtonDefaults.buttonColors(containerColor = TechBlue)) {
+                Text("返回")
+            }
+        }
+    }
+}
+
+

@@ -60,6 +60,19 @@ class ResultViewModel(
                     uiState = ResultUiState.Error("无法读取图片文件")
                     return@launch
                 }
+                
+                // 图片大小检查
+                val imageSizeKB = imageBytes.size / 1024
+                android.util.Log.d("ResultViewModel", "图片大小: ${imageSizeKB} KB")
+                
+                if (imageSizeKB < 10) {
+                    uiState = ResultUiState.Error("图片太小 (${imageSizeKB}KB)，请选择更清晰的图片")
+                    return@launch
+                }
+                
+                if (imageSizeKB < 50) {
+                    android.util.Log.w("ResultViewModel", "警告: 图片可能质量较低 (${imageSizeKB}KB)")
+                }
 
                 // 修改点4: 使用真实的图片数据创建 MultipartBody.Part
                 val requestBody = imageBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())

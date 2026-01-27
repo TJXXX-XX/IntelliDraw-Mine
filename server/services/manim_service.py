@@ -139,7 +139,8 @@ class ManimService:
     
     def get_mock_video_url(self) -> str:
         """返回模拟视频URL（用于测试）"""
-        return "http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+        # 使用本地的错误兜底视频，而不是 Google 的远程视频
+        return f"{EXTERNAL_URL}/static/videos/error.mp4"
 
 
 # 单例

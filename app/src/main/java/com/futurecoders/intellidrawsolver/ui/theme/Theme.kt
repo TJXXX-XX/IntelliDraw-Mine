@@ -17,25 +17,35 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 private val DarkColorScheme = darkColorScheme(
-    primary = PrimaryBlue,
-    background = BackgroundDark,
-    onBackground = TextLight,
-    surface = Slate900,
-    onSurface = TextLight,
-    surfaceVariant = Slate800,
-    onSurfaceVariant = Slate400,
-    outline = Slate700
+    primary = TechBlue,
+    secondary = TechPurple,
+    tertiary = TechCyan,
+    background = BgGradientStart,
+    surface = SurfaceDark,
+    onPrimary = Color.White,
+    onSecondary = Color.White,
+    onTertiary = Color.White,
+    onBackground = TextWhite,
+    onSurface = TextWhite,
+    surfaceVariant = SurfaceLight.copy(alpha = 0.1f),
+    onSurfaceVariant = TextGray,
+    error = ErrorRed
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = PrimaryBlue,
-    background = BackgroundLight,
-    onBackground = TextDark,
+    primary = TechBlue,
+    secondary = TechPurple,
+    tertiary = TechCyan,
+    background = SurfaceLight,
     surface = Color.White,
+    onPrimary = Color.White,
+    onSecondary = Color.White,
+    onTertiary = Color.White,
+    onBackground = TextDark,
     onSurface = TextDark,
-    surfaceVariant = Color(0xFFF1F5F9), // slate 100
-    onSurfaceVariant = Slate500,
-    outline = Color(0xFFE2E8F0) // slate 200
+    surfaceVariant = SurfaceLight,
+    onSurfaceVariant = TextGray,
+    error = ErrorRed
 )
 
 @Composable

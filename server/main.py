@@ -7,9 +7,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from config import SERVER_HOST, SERVER_PORT, STATIC_DIR
+from config import SERVER_HOST, SERVER_PORT, STATIC_DIR, EXTERNAL_URL
 from models.schemas import HealthResponse
 from routers import solve
+
+# 启动时打印配置信息
+print(f"[CONFIG] EXTERNAL_URL = {EXTERNAL_URL}")
 
 # 创建 FastAPI 应用
 app = FastAPI(

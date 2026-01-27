@@ -47,15 +47,21 @@ fun AppNavHost(
             HomeScreen(
                 onNavigateToCamera = { navController.navigate(Screen.Camera.route) },
                 onNavigateToHistory = { navController.navigate(Screen.History.route) },
-                onNavigateToManualInput = { navController.navigate(Screen.ManualInput.route) }
+                onNavigateToManualInput = { navController.navigate(Screen.ManualInput.route) },
+                onImageSelected = { uri -> 
+                    navController.navigate(Screen.Result.createRoute(uri))
+                }
             )
         }
 
         composable(Screen.Camera.route) {
             // 修改点 2: 在导航回调中，使用 createRoute 构建完整的路由并跳转
-            CameraScreen(onNavigateToResult = { imageUri ->
-                navController.navigate(Screen.Result.createRoute(imageUri))
-            })
+            CameraScreen(
+                onNavigateToResult = { imageUri ->
+                    navController.navigate(Screen.Result.createRoute(imageUri))
+                },
+                onNavigateBack = { navController.navigateUp() }
+            )
         }
 
         // 修改点 3: 定义 result 屏幕的 composable，并声明它有一个 "imageUri" 参数

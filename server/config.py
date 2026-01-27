@@ -26,4 +26,5 @@ os.makedirs(VIDEO_OUTPUT_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 # 外部访问地址（用于生成视频URL）
-EXTERNAL_URL = os.getenv("EXTERNAL_URL", f"http://localhost:{SERVER_PORT}")
+# 使用局域网 IP，以便手机能访问
+EXTERNAL_URL = os.getenv("EXTERNAL_URL", f"http://192.168.1.6:{SERVER_PORT}")
