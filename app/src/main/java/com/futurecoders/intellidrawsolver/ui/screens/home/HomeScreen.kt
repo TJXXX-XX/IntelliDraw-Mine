@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +38,7 @@ fun HomeScreen(
     onNavigateToCamera: () -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToManualInput: () -> Unit,
+    onNavigateToSettings: () -> Unit,
     onImageSelected: (Uri) -> Unit
 ) {
     val context = LocalContext.current
@@ -100,6 +102,20 @@ fun HomeScreen(
                 .background(bgBrush)
                 .padding(padding)
         ) {
+            // Settings Button
+            IconButton(
+                onClick = onNavigateToSettings,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 16.dp, end = 16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = TextWhite
+                )
+            }
+
             // 1. Header Section
             Column(
                 modifier = Modifier
@@ -233,6 +249,6 @@ fun UtilityButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 @Composable
 fun HomeScreenPreviewNew() {
     IntelliDrawSolverTheme {
-        HomeScreen({}, {}, {}, {})
+        HomeScreen({}, {}, {}, {}, { _ -> })
     }
 }

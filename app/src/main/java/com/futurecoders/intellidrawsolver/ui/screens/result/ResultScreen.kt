@@ -1,6 +1,7 @@
 package com.futurecoders.intellidrawsolver.ui.screens.result
 
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -9,16 +10,47 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,28 +72,35 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.futurecoders.intellidrawsolver.data.model.SolutionResponse
 import com.futurecoders.intellidrawsolver.data.model.SolutionStep
-import com.futurecoders.intellidrawsolver.ui.theme.*
+import com.futurecoders.intellidrawsolver.ui.components.InlineLatexText
+import com.futurecoders.intellidrawsolver.ui.theme.BgGradientEnd
+import com.futurecoders.intellidrawsolver.ui.theme.BgGradientStart
+import com.futurecoders.intellidrawsolver.ui.theme.ErrorRed
+import com.futurecoders.intellidrawsolver.ui.theme.IntelliDrawSolverTheme
+import com.futurecoders.intellidrawsolver.ui.theme.SurfaceLight
+import com.futurecoders.intellidrawsolver.ui.theme.TechBlue
+import com.futurecoders.intellidrawsolver.ui.theme.TechCyan
+import com.futurecoders.intellidrawsolver.ui.theme.TextDark
+import com.futurecoders.intellidrawsolver.ui.theme.TextGray
+import kotlinx.coroutines.delay
 
 @Composable
 fun ResultScreen(
     onNavigateUp: () -> Unit = {},
-    viewModel: ResultViewModel = viewModel()
+    viewModel: ResultViewModel = viewModel(),
 ) {
     val uiState = viewModel.uiState
-
-    // Background Gradient for the whole screen
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(SurfaceLight, Color.White)
-    )
+    val videoState = viewModel.videoState
+    val bgBrush = Brush.verticalGradient(colors = listOf(SurfaceLight, Color.White))
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgBrush)
+            .background(bgBrush),
     ) {
         when (uiState) {
             is ResultUiState.Loading -> LoadingView()
-            is ResultUiState.Success -> SuccessView(uiState.solution, onNavigateUp)
+            is ResultUiState.Success -> SuccessView(uiState.solution, videoState, onNavigateUp)
             is ResultUiState.Error -> ErrorView(uiState.message, onNavigateUp)
         }
     }
@@ -69,153 +108,282 @@ fun ResultScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SuccessView(solution: SolutionResponse, onNavigateUp: () -> Unit) {
+fun SuccessView(
+    solution: SolutionResponse,
+    videoState: VideoLoadState,
+    onNavigateUp: () -> Unit,
+) {
+    var showAITutorDialog by remember { mutableStateOf(false) }
+    val aiTutorViewModel: com.futurecoders.intellidrawsolver.ui.screens.aitutor.AITutorViewModel =
+        viewModel()
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Main Content List
         LazyColumn(
-            contentPadding = PaddingValues(top = 300.dp, bottom = 32.dp),
-            modifier = Modifier.fillMaxSize()
+            contentPadding = PaddingValues(top = 300.dp, bottom = 100.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
             item {
                 Text(
-                    text = "解题步骤",
+                    text = "\u89e3\u9898\u6b65\u9aa4",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextDark,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
                 )
             }
+
             itemsIndexed(solution.solutionSteps) { index, step ->
                 TimelineStepItem(
                     step = step,
                     isLast = index == solution.solutionSteps.lastIndex,
-                    onClick = { /* Jump to timestamp */ }
+                    onClick = {},
                 )
             }
         }
 
-        // Floating Header Area (Video Player)
-        // Stays at top but scrolls underneath? No, let's keep it fixed at top for now, simpler.
-        // Actually, let's make it a fixed header.
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Color.Transparent) // Transparent to show background
+                .fillMaxWidth(),
         ) {
-            // New Top Bar
             TopAppBar(
-                title = { Text(solution.problemTitle, maxLines = 1, style = MaterialTheme.typography.titleMedium) },
+                title = {
+                    Text(
+                        text = solution.problemTitle,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
-            
-            // Floating Video Card
-            VideoPlayerCard(
-                videoUrl = solution.solutionVideoUrl,
+
+            VideoPlayerCardWithState(
+                videoState = videoState,
+                fallbackUrl = solution.solutionVideoUrl,
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .fillMaxWidth()
                     .height(200.dp)
                     .shadow(16.dp, RoundedCornerShape(24.dp))
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black)
+                    .background(Color.Black),
+            )
+        }
+
+        FloatingActionButton(
+            onClick = { showAITutorDialog = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .shadow(8.dp, CircleShape),
+            containerColor = TechBlue,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Chat,
+                contentDescription = "AI 助教",
+                tint = Color.White,
+            )
+        }
+
+        if (showAITutorDialog) {
+            com.futurecoders.intellidrawsolver.ui.screens.aitutor.AITutorBottomSheet(
+                onDismiss = { showAITutorDialog = false },
+                viewModel = aiTutorViewModel,
             )
         }
     }
 }
-
-
 
 @Preview
 @Composable
 fun ResultPreview() {
     IntelliDrawSolverTheme {
         SuccessView(
-            SolutionResponse(
-                problemTitle = "示例子题目", 
+            solution = SolutionResponse(
+                problemTitle = "\u793a\u4f8b\u51e0\u4f55\u9898",
                 solutionVideoUrl = "",
                 solutionSteps = listOf(
-                    SolutionStep(1, "第一步解析内容...", 0),
-                    SolutionStep(2, "第二步解析内容...", 5000)
-                )
-            ), 
-            {}
+                    SolutionStep(
+                        stepNumber = 1,
+                        stepText = "\u6761\u4ef6\u5206\u6790\nAB = AC, \u6240\u4ee5 AO = OC = AC/2.",
+                        videoTimestamp = 0,
+                    ),
+                    SolutionStep(
+                        stepNumber = 2,
+                        stepText = "\u5411\u91cf\u8ba1\u7b97\nDC \\times DC_1 = vmatrix i & j & k \\\\ 1 & 0 & -1 \\\\ 1 & 0 & 1 vmatrix = (0, -2, 0)",
+                        videoTimestamp = 5000,
+                    ),
+                ),
+            ),
+            videoState = VideoLoadState.Idle,
+            onNavigateUp = {},
         )
     }
 }
 
 @Composable
+fun VideoPlayerCardWithState(
+    videoState: VideoLoadState,
+    fallbackUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    when (videoState) {
+        is VideoLoadState.Idle -> {
+            if (!fallbackUrl.isNullOrBlank()) {
+                VideoPlayerCard(videoUrl = fallbackUrl, modifier = modifier)
+            } else {
+                VideoLoadingPlaceholder(progress = 0, message = "\u6b63\u5728\u51c6\u5907\u89c6\u9891...", modifier = modifier)
+            }
+        }
+        is VideoLoadState.Loading -> {
+            VideoLoadingPlaceholder(
+                progress = videoState.progress,
+                message = "\u6b63\u5728\u751f\u6210\u89c6\u9891...",
+                modifier = modifier,
+            )
+        }
+        is VideoLoadState.Ready -> {
+            VideoPlayerCard(videoUrl = videoState.videoUrl, modifier = modifier)
+        }
+        is VideoLoadState.Error -> {
+            if (!fallbackUrl.isNullOrBlank()) {
+                VideoPlayerCard(videoUrl = fallbackUrl, modifier = modifier)
+            } else {
+                VideoErrorPlaceholder(message = videoState.message, modifier = modifier)
+            }
+        }
+    }
+}
+
+@Composable
+fun VideoLoadingPlaceholder(progress: Int, message: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(Color(0xFF1A1A2E)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.size(48.dp),
+                color = TechBlue,
+                trackColor = Color.White.copy(alpha = 0.2f),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = message, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+            if (progress > 0) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "$progress%",
+                    color = TechBlue,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun VideoErrorPlaceholder(message: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(Color(0xFF1A1A2E)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "\u89c6\u9891\u52a0\u8f7d\u5931\u8d25",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 14.sp,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(text = message, color = Color.Gray, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
 fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onClick: () -> Unit) {
+    val formattedStep = remember(step.stepText) { formatStepContent(step.stepText) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp)
-            .clickable(onClick = onClick)
+            .clickable(onClick = onClick),
     ) {
-        // Timeline Line
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .size(24.dp)
                     .border(2.dp, TechBlue, CircleShape)
                     .background(SurfaceLight, CircleShape),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "${step.stepNumber}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TechBlue,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
                 )
             }
+
             if (!isLast) {
                 Box(
                     modifier = Modifier
                         .width(2.dp)
-                        .height(80.dp) // Minimum height
-                        .background(TechBlue.copy(alpha = 0.2f))
+                        .height(80.dp)
+                        .background(TechBlue.copy(alpha = 0.2f)),
                 )
             }
         }
 
         Spacer(modifier = Modifier.width(16.dp))
 
-        // Content Card
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp)
+                .padding(bottom = 24.dp),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = step.stepText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextDark,
-                    lineHeight = 24.sp
+                if (formattedStep.title.isNotBlank()) {
+                    Text(
+                        text = formattedStep.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextDark,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 24.sp,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                InlineLatexText(
+                    text = formattedStep.body,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                
-                // Timestamp pill (Optional)
+
                 if (step.videoTimestamp > 0) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Icon(
-                            Icons.Rounded.PlayCircle,
+                            imageVector = Icons.Rounded.PlayCircle,
                             contentDescription = null,
                             tint = TechBlue,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(16.dp),
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "跳转至视频",
+                            text = "\u53ef\u8df3\u8f6c\u5230\u89c6\u9891\u8bb2\u89e3\u7247\u6bb5",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TechBlue
+                            color = TechBlue,
                         )
                     }
                 }
@@ -227,142 +395,154 @@ fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onClick: () -> Unit) {
 @Composable
 fun VideoPlayerCard(videoUrl: String, modifier: Modifier = Modifier) {
     if (LocalInspectionMode.current) {
-        Box(modifier = modifier.background(Color.DarkGray), contentAlignment = Alignment.Center) {
-            Text("Video Player", color = Color.White)
+        Box(
+            modifier = modifier.background(Color.DarkGray),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("视频播放器", color = Color.White)
         }
         return
     }
-    
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    
     val exoPlayer = remember(videoUrl) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(videoUrl))
             prepare()
         }
     }
-    
+
     DisposableEffect(lifecycleOwner) {
         onDispose { exoPlayer.release() }
     }
-    
+
     AndroidView(
         factory = { PlayerView(it).apply { player = exoPlayer } },
-        modifier = modifier
+        modifier = modifier,
     )
 }
 
+private data class FormattedStepContent(
+    val title: String,
+    val body: String,
+)
+
+private fun formatStepContent(raw: String): FormattedStepContent {
+    val normalized = raw
+        .replace("\r\n", "\n")
+        .replace("\\n", "\n")
+        .replace(Regex("([。；：:])(?!\\n)"), "$1\n")
+        .replace(Regex("(?<!\\n)([1-9]\\d*[.、])"), "\n$1")
+        .replace(Regex("(?<=[\\u4e00-\\u9fa5])(?=[A-Za-z0-9])"), " ")
+        .replace(Regex("(?<=[A-Za-z0-9])(?=[\\u4e00-\\u9fa5])"), " ")
+        .replace(Regex("[ ]{2,}"), " ")
+        .replace(" \n", "\n")
+        .trim()
+
+    val lines = normalized.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) {
+        return FormattedStepContent(title = "", body = raw)
+    }
+
+    val firstLine = lines.first()
+    val title = if (lines.size > 1 && firstLine.length <= 24) firstLine else ""
+    val body = if (title.isBlank()) lines.joinToString("\n") else lines.drop(1).joinToString("\n")
+    return FormattedStepContent(title = title, body = body.ifBlank { firstLine })
+}
+
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun LoadingView() {
-    // 加载阶段文字
     val loadingSteps = listOf(
-        "正在上传图片...",
-        "AI 正在识别题目...",
-        "AI 正在思考解法...",
-        "正在生成解题步骤...",
-        "正在渲染动画视频..."
+        "\u6b63\u5728\u8bc6\u522b\u9898\u76ee...",
+        "\u6b63\u5728\u8c03\u7528 AI \u89e3\u9898...",
+        "\u6b63\u5728\u6574\u7406\u6b65\u9aa4...",
+        "\u6b63\u5728\u751f\u6210\u8bb2\u89e3...",
+        "\u6b63\u5728\u751f\u6210\u89c6\u9891...",
     )
-    
-    // 当前显示的步骤索引，每隔一段时间切换
+
     var currentStep by remember { mutableIntStateOf(0) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
-    
-    // 定时更新步骤和时间
+
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(3000) // 每3秒切换一次步骤
-            currentStep = (currentStep + 1).coerceAtMost(loadingSteps.size - 1)
+            delay(3000)
+            currentStep = (currentStep + 1).coerceAtMost(loadingSteps.lastIndex)
         }
     }
-    
+
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(1000)
+            delay(1000)
             elapsedSeconds++
         }
     }
-    
-    // 呼吸动画
+
     val infiniteTransition = rememberInfiniteTransition(label = "loading")
     val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
+        initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(1000),
-            repeatMode = RepeatMode.Reverse
+            repeatMode = RepeatMode.Reverse,
         ),
-        label = "pulse"
+        label = "pulse",
     )
-    
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(BgGradientStart, BgGradientEnd)
-                )
-            ),
-        contentAlignment = Alignment.Center
+            .background(Brush.verticalGradient(colors = listOf(BgGradientStart, BgGradientEnd))),
+        contentAlignment = Alignment.Center,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(32.dp)
+            modifier = Modifier.padding(32.dp),
         ) {
-            // 主标题
             Text(
-                text = "🧠 AI 解题中",
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontWeight = FontWeight.Bold
-                ),
-                color = Color.White
+                text = "AI \u6b63\u5728\u89e3\u9898",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
             )
-            
+
             Spacer(modifier = Modifier.height(32.dp))
-            
-            // 进度圈
+
             CircularProgressIndicator(
                 color = TechCyan,
                 strokeWidth = 4.dp,
                 modifier = Modifier
                     .size(80.dp)
-                    .graphicsLayer { this.alpha = alpha }
+                    .graphicsLayer { this.alpha = alpha },
             )
-            
+
             Spacer(modifier = Modifier.height(32.dp))
-            
-            // 当前步骤文字（带动画切换）
+
             AnimatedContent(
                 targetState = currentStep,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(300)) togetherWith
-                    fadeOut(animationSpec = tween(300))
-                },
-                label = "step"
+                label = "step",
             ) { step ->
                 Text(
                     text = loadingSteps[step],
                     style = MaterialTheme.typography.bodyLarge,
-                    color = TechCyan
+                    color = TechCyan,
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
-            // 已用时间
+
             Text(
-                text = "已等待 ${elapsedSeconds} 秒",
+                text = "\u5df2\u7b49\u5f85 ${elapsedSeconds} \u79d2",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.6f)
+                color = Color.White.copy(alpha = 0.65f),
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
-            // 预估时间提示
+
             Text(
-                text = "首次解题通常需要 30-60 秒，请耐心等待",
+                text = "\u590d\u6742\u9898\u76ee\u53ef\u80fd\u9700\u8981 30 \u5230 60 \u79d2\uff0c\u8bf7\u7a0d\u7b49\u3002",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.4f)
+                color = Color.White.copy(alpha = 0.45f),
             )
         }
     }
@@ -371,16 +551,24 @@ fun LoadingView() {
 @Composable
 fun ErrorView(message: String, onNavigateUp: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
-            Text("出错了", style = MaterialTheme.typography.titleLarge, color = ErrorRed)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(32.dp),
+        ) {
+            Text(
+                text = "\u89e3\u6790\u5931\u8d25",
+                style = MaterialTheme.typography.titleLarge,
+                color = ErrorRed,
+            )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(message, color = TextGray)
+            Text(text = message, color = TextGray)
             Spacer(modifier = Modifier.height(24.dp))
-            Button(onClick = onNavigateUp, colors = ButtonDefaults.buttonColors(containerColor = TechBlue)) {
-                Text("返回")
+            Button(
+                onClick = onNavigateUp,
+                colors = ButtonDefaults.buttonColors(containerColor = TechBlue),
+            ) {
+                Text("\u8fd4\u56de")
             }
         }
     }
 }
-
-

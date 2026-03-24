@@ -1,34 +1,40 @@
 package com.futurecoders.intellidrawsolver.data.remote
 
+import com.futurecoders.intellidrawsolver.data.local.TokenManager
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 
-/**
- * 提供一个全局的 Retrofit 单例，用于创建 ApiService。
- */
 object RetrofitInstance {
 
-    // TODO: 将 BASE_URL 替换为你的实际服务器地址
-    // 替换为您电脑的实际 IPv4 地址
-    private const val BASE_URL = "http://192.168.1.6:8080/"
+    private const val BASE_URL = "http://192.168.95.11:8081/"
 
-    /**
-     * 自定义 OkHttpClient，设置较长的超时时间以适应 AI 处理
-     */
+    val baseHttpUrl: HttpUrl = BASE_URL.toHttpUrl()
+
+    private val authInterceptor = Interceptor { chain ->
+        val requestBuilder = chain.request().newBuilder()
+        val token = TokenManager.token
+
+        if (!token.isNullOrEmpty()) {
+            requestBuilder.addHeader("Authorization", "Bearer $token")
+        }
+
+        chain.proceed(requestBuilder.build())
+    }
+
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)    // 连接超时 30 秒
-            .readTimeout(180, TimeUnit.SECONDS)      // 读取超时 3 分钟
-            .writeTimeout(60, TimeUnit.SECONDS)      // 写入超时 1 分钟
+            .addInterceptor(authInterceptor)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .build()
     }
 
-    /**
-     * 懒加载的 Retrofit 实例。
-     * 只有在第一次被访问时才会创建。
-     */
     private val retrofit by lazy {
         Retrofit.Builder()
             .baseUrl(BASE_URL)
@@ -37,10 +43,11 @@ object RetrofitInstance {
             .build()
     }
 
-    /**
-     * 懒加载的 ApiService 实例。
-     */
     val api: ApiService by lazy {
         retrofit.create(ApiService::class.java)
+    }
+
+    val aiTutorApi: AITutorApiService by lazy {
+        retrofit.create(AITutorApiService::class.java)
     }
 }

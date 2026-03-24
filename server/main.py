@@ -9,10 +9,21 @@ from fastapi.staticfiles import StaticFiles
 
 from config import SERVER_HOST, SERVER_PORT, STATIC_DIR, EXTERNAL_URL
 from models.schemas import HealthResponse
-from routers import solve
+from routers import solve, ai_tutor, auth, history
+from models import db_models
+from database import engine
+from services.vector_service import vector_service
+
+# 初始化数据库表
+db_models.Base.metadata.create_all(bind=engine)
 
 # 启动时打印配置信息
 print(f"[CONFIG] EXTERNAL_URL = {EXTERNAL_URL}")
+print(
+    f"[VECTOR] enabled={vector_service.available} "
+    f"dim={vector_service.embedding_dim} "
+    f"source={vector_service.model_source}"
+)
 
 # 创建 FastAPI 应用
 app = FastAPI(
@@ -36,6 +47,9 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # 注册路由
 app.include_router(solve.router)
+app.include_router(ai_tutor.router)
+app.include_router(auth.router)
+app.include_router(history.router)
 
 
 @app.get("/", tags=["root"])
@@ -59,11 +73,11 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
-    print(f"🚀 启动服务器: http://{SERVER_HOST}:{SERVER_PORT}")
-    print(f"📚 API文档: http://localhost:{SERVER_PORT}/docs")
+    print(f"Start server: http://{SERVER_HOST}:{SERVER_PORT}")
+    print(f"API docs: http://localhost:{SERVER_PORT}/docs")
     uvicorn.run(
         "main:app",
         host=SERVER_HOST,
         port=SERVER_PORT,
-        reload=True  # 开发模式，生产环境请设为 False
+        reload=False  # 开发模式，生产环境请设为 False
     )

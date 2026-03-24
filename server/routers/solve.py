@@ -1,213 +1,512 @@
 """
-解题 API 路由 - /api/solve
+Solve API routes.
 """
-import os
-import uuid
-from fastapi import APIRouter, UploadFile, File, HTTPException
-from typing import List
 
-from models.schemas import SolutionResponse, SolutionStep
+import asyncio
+import json
+import os
+import re
+import uuid
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
+from sqlalchemy.orm import Session
+
+from config import EXTERNAL_URL, IMAGE_OUTPUT_DIR, normalize_base_url
+from database import SessionLocal, get_db
+from models import db_models
+from models.schemas import SolutionResponse, SolutionStep, VideoStatusResponse
+from routers.auth import get_current_user
 from services.dify_service import dify_service
 from services.manim_service import manim_service
-from config import TEMP_DIR, EXTERNAL_URL
+from services.ocr_service import extract_text_from_image
+from services.vector_service import vector_service
 
 router = APIRouter(prefix="/api", tags=["solve"])
 
+video_tasks: Dict[str, dict] = {}
+MATCH_THRESHOLD = 0.78
+
+
+def _public_base_url(request: Optional[Request] = None) -> str:
+    if request is not None:
+        return normalize_base_url(str(request.base_url))
+    return normalize_base_url(EXTERNAL_URL)
+
+
+def _static_url(path: str, request: Optional[Request] = None, base_url: Optional[str] = None) -> str:
+    current_base = normalize_base_url(base_url) if base_url else _public_base_url(request)
+    normalized_path = path if path.startswith("/") else f"/{path}"
+    return f"{current_base}{normalized_path}"
+
+
+def _prepare_text_for_match(text: str) -> str:
+    if not text:
+        return ""
+
+    lines: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9\.\(\)\[\]\{\}:]+", line) and len(line) <= 2:
+            continue
+        line = re.sub(r"\s+", "", line)
+        line = re.sub(r"[。；;:]+$", "", line)
+        lines.append(line)
+
+    if not lines:
+        return re.sub(r"\s+", "", text)
+
+    return "".join(lines[:2])[:300]
+
+
+def _char_ngram_jaccard(left: str, right: str, n: int = 2) -> float:
+    left_text = re.sub(r"\s+", "", left or "")
+    right_text = re.sub(r"\s+", "", right or "")
+    if len(left_text) < n or len(right_text) < n:
+        return 0.0
+
+    left_ngrams = {left_text[i : i + n] for i in range(len(left_text) - n + 1)}
+    right_ngrams = {right_text[i : i + n] for i in range(len(right_text) - n + 1)}
+    if not left_ngrams or not right_ngrams:
+        return 0.0
+    return len(left_ngrams & right_ngrams) / len(left_ngrams | right_ngrams)
+
+
+def _number_overlap_score(left: str, right: str) -> float:
+    left_numbers = set(re.findall(r"\d+(?:\.\d+)?", left or ""))
+    right_numbers = set(re.findall(r"\d+(?:\.\d+)?", right or ""))
+    if not left_numbers or not right_numbers:
+        return 0.0
+    return len(left_numbers & right_numbers) / max(len(left_numbers), len(right_numbers))
+
+
+def _cache_match_score(query_text: str, candidate_text: str, semantic_score: float) -> Tuple[float, float, float]:
+    lexical_score = _char_ngram_jaccard(query_text, candidate_text)
+    number_score = _number_overlap_score(query_text, candidate_text)
+    combined_score = semantic_score * 0.65 + lexical_score * 0.25 + number_score * 0.10
+    return combined_score, lexical_score, number_score
+
 
 @router.post("/solve", response_model=SolutionResponse)
-async def solve_problem(image: UploadFile = File(...)):
-    print(f"[DEBUG] 当前服务器配置 URL: {EXTERNAL_URL}")
-    """
-    接收数学题图片，返回解题步骤和视频
-    
-    - **image**: 数学题图片文件 (multipart/form-data)
-    
-    返回:
-    - **problemTitle**: 题目标题
-    - **solutionSteps**: 解题步骤列表
-    - **solutionVideoUrl**: 解题视频URL
-    """
-    # 验证文件类型
+async def solve_problem(
+    request: Request,
+    image: UploadFile = File(...),
+    background_tasks: BackgroundTasks = None,
+    db: Session = Depends(get_db),
+    current_user: db_models.User = Depends(get_current_user),
+):
+    public_base_url = _public_base_url(request)
+    print(f"[DEBUG] Public base URL: {public_base_url}")
+
     if not image.content_type or not image.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="请上传图片文件")
-    
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
+
     try:
-        # 读取图片数据
         image_data = await image.read()
-        
-        # 保存临时文件（用于调试）
-        temp_filename = f"{uuid.uuid4()}.jpg"
-        temp_path = os.path.join(TEMP_DIR, temp_filename)
-        with open(temp_path, 'wb') as f:
-            f.write(image_data)
-        
-        print(f"收到图片: {image.filename}, 大小: {len(image_data)} bytes")
-        
-        # 调用 Dify 工作流
+
+        image_filename = f"{uuid.uuid4()}.jpg"
+        image_path = os.path.join(IMAGE_OUTPUT_DIR, image_filename)
+        with open(image_path, "wb") as file_obj:
+            file_obj.write(image_data)
+
+        print("Running OCR on uploaded image...")
+        ocr_text = extract_text_from_image(image_path)
+        print(f"OCR result preview: {ocr_text[:80]}...")
+
+        search_text = _prepare_text_for_match(ocr_text)
+        print(f"[MATCH] search_text={search_text[:120]}")
+
+        target_vec = None
+        if search_text:
+            try:
+                target_vec = vector_service.get_embedding(search_text)
+                if vector_service.available:
+                    db_questions = (
+                        db.query(db_models.QuestionBank)
+                        .filter(db_models.QuestionBank.problem_vector != None)
+                        .all()
+                    )
+                    print(
+                        f"[MATCH] vector_enabled={vector_service.available} "
+                        f"target_dim={target_vec.shape[0]} "
+                        f"question_count={len(db_questions)}"
+                    )
+
+                    best_match = None
+                    best_score = 0.0
+                    best_semantic_score = 0.0
+                    best_lexical_score = 0.0
+                    best_number_score = 0.0
+                    vectors_updated = False
+
+                    for question in db_questions:
+                        try:
+                            question_vec = np.array(json.loads(question.problem_vector))
+
+                            if question_vec.shape[0] != target_vec.shape[0]:
+                                if not question.problem_text:
+                                    print(f"[MATCH] skip question {question.id}: missing problem_text")
+                                    continue
+
+                                rebuilt_vec = vector_service.get_embedding(
+                                    _prepare_text_for_match(question.problem_text)
+                                )
+                                question.problem_vector = json.dumps(rebuilt_vec.tolist())
+                                question_vec = rebuilt_vec
+                                vectors_updated = True
+                                print(f"[MATCH] rebuilt vector for question {question.id}: dim={question_vec.shape[0]}")
+
+                            semantic_score = vector_service.calculate_similarity(target_vec, question_vec)
+                            candidate_text = _prepare_text_for_match(question.problem_text or "")
+                            score, lexical_score, number_score = _cache_match_score(
+                                search_text,
+                                candidate_text,
+                                semantic_score,
+                            )
+                            if score > best_score:
+                                best_score = score
+                                best_match = question
+                                best_semantic_score = semantic_score
+                                best_lexical_score = lexical_score
+                                best_number_score = number_score
+                        except Exception as exc:
+                            print(f"[MATCH] failed to inspect question {question.id}: {exc}")
+
+                    if vectors_updated:
+                        db.commit()
+
+                    print(
+                        f"[MATCH] best_score={best_score:.4f} "
+                        f"(semantic={best_semantic_score:.4f}, "
+                        f"lexical={best_lexical_score:.4f}, "
+                        f"number={best_number_score:.4f})"
+                    )
+
+                    if best_score > MATCH_THRESHOLD and best_match:
+                        print(
+                            f"[MATCH] hit id={best_match.id} "
+                            f"title={best_match.problem_title or 'Untitled problem'} "
+                            f"score={best_score:.4f} "
+                            f"(semantic={best_semantic_score:.4f}, "
+                            f"lexical={best_lexical_score:.4f}, "
+                            f"number={best_number_score:.4f})"
+                        )
+
+                        new_history = db_models.UserHistory(
+                            user_id=current_user.id,
+                            question_id=best_match.id,
+                        )
+                        db.add(new_history)
+                        db.commit()
+
+                        steps_data = json.loads(best_match.solution_steps)
+                        steps = [SolutionStep(**step) for step in steps_data]
+                        status = "ready" if best_match.video_url else "rendering"
+
+                        return SolutionResponse(
+                            problemTitle=best_match.problem_title or "Cached solution",
+                            solutionSteps=steps,
+                            solutionVideoUrl=best_match.video_url,
+                            videoTaskId="done_from_cache",
+                            videoStatus=status,
+                        )
+
+                    print("[MATCH] no cache hit, continue to Dify workflow")
+                else:
+                    print("[MATCH] vector model unavailable, skip cache retrieval")
+            except Exception as exc:
+                print(f"[MATCH] cache matching failed: {exc}")
+
         try:
             manim_code, dify_result = await dify_service.solve_problem(image_data)
-            print(f"Dify调用成功! manim_code长度: {len(manim_code) if manim_code else 0}")
-        except Exception as e:
+            print(f"Dify solve succeeded. manim_code_length={len(manim_code) if manim_code else 0}")
+        except Exception as exc:
             import traceback
-            error_details = traceback.format_exc()
-            print(f"========== Dify调用失败 ==========")
-            print(f"错误类型: {type(e).__name__}")
-            print(f"错误信息: {str(e)}")
-            print(f"详细堆栈:\n{error_details}")
-            print(f"==================================")
-            # Dify 调用失败时，使用模拟数据作为兜底
-            print("[FALLBACK] Dify调用失败，使用模拟数据...")
-            return _get_mock_response()
-        
+
+            print("========== Dify call failed ==========")
+            print(f"type: {type(exc).__name__}")
+            print(f"message: {exc}")
+            print(traceback.format_exc())
+            print("======================================")
+            return _get_mock_response(public_base_url)
+
         if not dify_result:
-            print("Dify返回结果为空，使用模拟数据...")
-            return _get_mock_response()
-        
-        # 转换解题步骤格式
+            print("Dify returned no structured result, falling back.")
+            return _get_mock_response(public_base_url)
+
         solution_steps = _convert_steps(dify_result.steps)
-        
-        # 生成视频
-        video_url = None
-        if manim_code:
-            print(f"[DEBUG] manim_code 存在，长度: {len(manim_code)}")
-            try:
-                video_url = await manim_service.render_video(manim_code)
-                print(f"[DEBUG] Manim 渲染结果: {video_url}")
-            except Exception as e:
-                print(f"[ERROR] 视频渲染失败: {e}")
-        else:
-            print("[DEBUG] manim_code 为空，跳过视频渲染")
-        
-        # 如果视频生成失败，使用模拟视频
-        if not video_url:
-            video_url = manim_service.get_mock_video_url()
-            print(f"[DEBUG] 使用模拟视频: {video_url}")
-        
-        print(f"[INFO] 最终返回视频URL: {video_url}")
-        
-        # 构建响应
-        return SolutionResponse(
-            problemTitle=_extract_title(dify_result.analysis),
-            solutionSteps=solution_steps,
-            solutionVideoUrl=video_url
+        problem_title = getattr(dify_result, "title", None) or _extract_title(dify_result.analysis)
+
+        steps_json = json.dumps(
+            [
+                {
+                    "stepNumber": step.stepNumber,
+                    "stepText": step.stepText,
+                    "videoTimestamp": step.videoTimestamp,
+                }
+                for step in solution_steps
+            ],
+            ensure_ascii=False,
         )
-        
-    except Exception as e:
-        print(f"处理请求失败: {str(e)}")
-        # 即使异常也返回模拟数据，保证应用可用
-        print("[FALLBACK] 处理失败，使用模拟数据...")
-        return _get_mock_response()
+
+        vec_json = None
+        if target_vec is not None and vector_service.available:
+            vec_json = json.dumps(target_vec.tolist())
+
+        new_question = db_models.QuestionBank(
+            problem_text=search_text or dify_result.analysis,
+            problem_title=problem_title,
+            solution_steps=steps_json,
+            video_url="",
+            image_url=_static_url(f"/static/images/{image_filename}", base_url=public_base_url),
+            problem_vector=vec_json,
+        )
+        db.add(new_question)
+        db.commit()
+        db.refresh(new_question)
+
+        new_history = db_models.UserHistory(user_id=current_user.id, question_id=new_question.id)
+        db.add(new_history)
+        db.commit()
+
+        video_url = None
+        video_task_id = None
+        video_status = "ready"
+
+        if manim_code:
+            video_task_id = str(uuid.uuid4())[:8]
+            video_status = "rendering"
+
+            video_tasks[video_task_id] = {
+                "status": "rendering",
+                "progress": 0,
+                "video_url": None,
+                "manim_code": manim_code,
+                "message": "Rendering video...",
+                "question_id": new_question.id,
+                "public_base_url": public_base_url,
+            }
+
+            print(f"[INFO] Created video task: {video_task_id}")
+
+            if background_tasks:
+                background_tasks.add_task(
+                    _render_video_background,
+                    video_task_id,
+                    manim_code,
+                    new_question.id,
+                    public_base_url,
+                )
+            else:
+                asyncio.create_task(
+                    _render_video_background(
+                        video_task_id,
+                        manim_code,
+                        new_question.id,
+                        public_base_url,
+                    )
+                )
+        else:
+            video_url = manim_service.get_mock_video_url(public_base_url)
+            new_question.video_url = video_url
+            db.commit()
+            print(f"[DEBUG] No manim code returned, using fallback video: {video_url}")
+
+        print(f"[INFO] Returning steps immediately. video_task_id={video_task_id}")
+
+        return SolutionResponse(
+            problemTitle=problem_title,
+            solutionSteps=solution_steps,
+            solutionVideoUrl=video_url,
+            videoTaskId=video_task_id,
+            videoStatus=video_status,
+        )
+    except Exception as exc:
+        print(f"Solve route failed: {exc}")
+        return _get_mock_response(public_base_url)
     finally:
-        # 清理临时文件
-        if 'temp_path' in locals() and os.path.exists(temp_path):
+        if "image_path" in locals() and os.path.exists(image_path):
             try:
-                os.remove(temp_path)
-            except:
+                os.remove(image_path)
+            except OSError:
                 pass
 
 
+async def _render_video_background(
+    task_id: str,
+    manim_code: str,
+    question_id: int = None,
+    public_base_url: Optional[str] = None,
+):
+    try:
+        print(f"[BACKGROUND] Start rendering task {task_id}")
+        video_tasks[task_id]["progress"] = 10
 
+        video_url = await manim_service.render_video(manim_code, public_base_url)
+        if not video_url:
+            video_url = manim_service.get_mock_video_url(public_base_url)
+            message = "Video render failed, using fallback video."
+        else:
+            message = "Video rendered successfully."
+
+        video_tasks[task_id].update(
+            {
+                "status": "ready",
+                "progress": 100,
+                "video_url": video_url,
+                "message": message,
+            }
+        )
+
+        if question_id is not None:
+            db_session = SessionLocal()
+            try:
+                question = (
+                    db_session.query(db_models.QuestionBank)
+                    .filter(db_models.QuestionBank.id == question_id)
+                    .first()
+                )
+                if question:
+                    question.video_url = video_url
+                    db_session.commit()
+                    print(f"[BACKGROUND] Updated question {question_id} with video URL.")
+            finally:
+                db_session.close()
+    except Exception as exc:
+        print(f"[BACKGROUND] Render task {task_id} failed: {exc}")
+        fallback_url = manim_service.get_mock_video_url(public_base_url)
+        video_tasks[task_id].update(
+            {
+                "status": "error",
+                "progress": 100,
+                "video_url": fallback_url,
+                "message": f"Render failed: {exc}",
+            }
+        )
+
+
+@router.get("/video/status/{task_id}", response_model=VideoStatusResponse)
+async def get_video_status(task_id: str):
+    if task_id not in video_tasks:
+        raise HTTPException(status_code=404, detail="Video task not found")
+
+    task = video_tasks[task_id]
+    return VideoStatusResponse(
+        taskId=task_id,
+        status=task["status"],
+        videoUrl=task.get("video_url"),
+        progress=task.get("progress", 0),
+        message=task.get("message", ""),
+    )
 
 
 def _convert_steps(dify_steps) -> List[SolutionStep]:
-    """将 Dify 步骤格式转换为安卓端格式"""
-    result = []
+    steps: List[SolutionStep] = []
     try:
-        for i, step in enumerate(dify_steps, start=1):
-            # 合并标题和内容，并清理 LaTeX
-            try:
-                title = _clean_latex(step.title)
-                content = _clean_latex(step.content)
-            except Exception as e:
-                print(f"[WARN] LaTeX清理失败 (step {i}): {e}")
-                title = step.title
-                content = step.content
-            
-            step_text = f"{title}\n{content}"
-            result.append(SolutionStep(
-                stepNumber=i,
-                stepText=step_text,
-                videoTimestamp=i * 5000  # 每步假设5秒
-            ))
-    except Exception as e:
-        print(f"[ERROR] 步骤转换失败: {e}")
-        # 如果转换失败，返回原始数据或空列表，避免500
-        result = []
-    return result
+        for index, step in enumerate(dify_steps, start=1):
+            title = _clean_latex(getattr(step, "title", ""))
+            content = _clean_latex(getattr(step, "content", ""))
+            step_text = "\n".join(part for part in [title, content] if part).strip()
+            steps.append(
+                SolutionStep(
+                    stepNumber=index,
+                    stepText=step_text,
+                    videoTimestamp=index * 5000,
+                )
+            )
+    except Exception as exc:
+        print(f"[ERROR] Failed to convert steps: {exc}")
+        return []
+
+    return steps
 
 
 def _clean_latex(text: str) -> str:
-    """清理 LaTeX 格式符号，使其在普通文本中可读"""
-    import re
     if not text:
         return ""
-    
-    # 移除 $...$ 和 $$...$$ 格式的 LaTeX 定界符
-    # 保留内部内容
-    text = re.sub(r'\$\$(.*?)\$\$', r'\1', text, flags=re.DOTALL)
-    text = re.sub(r'\$(.*?)\$', r'\1', text)
-    
-    # 常见 LaTeX 命令替换
-    text = text.replace('\\frac{', '(')
-    text = text.replace('}{', ')/(')
-    text = text.replace('\\cdot', '×')
-    text = text.replace('\\times', '×')
-    text = text.replace('\\div', '÷')
-    text = text.replace('\\pm', '±')
-    text = text.replace('\\sqrt', '√')
-    text = text.replace('\\leq', '≤')
-    text = text.replace('\\geq', '≥')
-    text = text.replace('\\neq', '≠')
-    text = text.replace('\\pi', 'π')
-    text = text.replace('\\alpha', 'α')
-    text = text.replace('\\beta', 'β')
-    text = text.replace('\\theta', 'θ')
-    text = text.replace('\\Delta', 'Δ')
-    text = text.replace('\\infty', '∞')
-    text = text.replace('\\quad', ' ')
-    text = text.replace('\\text{', '')
-    text = text.replace('\\left', '')
-    text = text.replace('\\right', '')
-    
-    # 移除剩余的反斜杠命令 (如 \命令{内容} -> 内容)
-    text = re.sub(r'\\[a-zA-Z]+\{([^}]*)\}', r'\1', text)
-    text = re.sub(r'\\[a-zA-Z]+', '', text)
-    
-    # 移除多余的花括号
-    text = text.replace('{', '').replace('}', '')
-    
+
+    text = re.sub(r"\$\$(.*?)\$\$", r"\1", text, flags=re.DOTALL)
+    text = re.sub(r"\$(.*?)\$", r"\1", text)
+
+    while re.search(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", text):
+        text = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", text)
+
+    for env in ("vmatrix", "bmatrix", "pmatrix", "matrix"):
+        text = text.replace(f"\\begin{{{env}}}", f" {env} ")
+        text = text.replace(f"\\end{{{env}}}", f" {env} ")
+
+    replacements = {
+        "\\cdot": " * ",
+        "\\times": " * ",
+        "\\div": " / ",
+        "\\pm": " +- ",
+        "\\sqrt": "sqrt",
+        "\\leq": "<=",
+        "\\geq": ">=",
+        "\\neq": "!=",
+        "\\pi": "pi",
+        "\\alpha": "alpha",
+        "\\beta": "beta",
+        "\\theta": "theta",
+        "\\Delta": "Delta",
+        "\\infty": "infty",
+        "\\perp": "⊥",
+        "\\parallel": "∥",
+        "\\angle": "∠",
+        "\\quad": " ",
+        "\\,": " ",
+        "\\;": " ",
+        "\\:": " ",
+        "\\!": "",
+        "\\left": "",
+        "\\right": "",
+    }
+    for source, target in replacements.items():
+        text = text.replace(source, target)
+
+    text = text.replace("\\\\", "\n")
+    text = re.sub(r"\\text\{([^}]*)\}", r"\1", text)
+    text = re.sub(r"\\operatorname\{([^}]*)\}", r"\1", text)
+    text = re.sub(r"\\[a-zA-Z]+\{([^}]*)\}", r"\1", text)
+    text = re.sub(r"\\([a-zA-Z]+)", r"\1", text)
+    text = text.replace("{", "").replace("}", "")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = text.replace(" \n", "\n").replace("\n ", "\n")
     return text.strip()
 
 
 def _extract_title(analysis: str) -> str:
-    """从分析中提取题目标题"""
-    # 清理 LaTeX 并截取前30个字符作为标题
     clean_text = _clean_latex(analysis) if analysis else ""
     if len(clean_text) > 30:
         return clean_text[:30] + "..."
-    return clean_text or "数学题解答"
+    return clean_text or "Untitled problem"
 
 
-def _get_mock_response() -> SolutionResponse:
-    """返回模拟响应数据（用于测试或兜底）"""
+def _get_mock_response(base_url: Optional[str] = None) -> SolutionResponse:
+    mock_video_url = _static_url("/static/videos/error.mp4", base_url=base_url)
     return SolutionResponse(
-        problemTitle="示例：证明平行四边形对角相等",
+        problemTitle="Fallback solution",
         solutionSteps=[
             SolutionStep(
                 stepNumber=1,
-                stepText="建立坐标系\n以点A为原点，建立空间直角坐标系。",
-                videoTimestamp=1000
+                stepText="We could not parse the full answer, so the app returned a fallback result.",
+                videoTimestamp=1000,
             ),
             SolutionStep(
                 stepNumber=2,
-                stepText="确定各点坐标\n根据题目条件，确定各点的坐标位置。",
-                videoTimestamp=5000
+                stepText="Please retry with a clearer image or inspect the upstream workflow output.",
+                videoTimestamp=5000,
             ),
             SolutionStep(
                 stepNumber=3,
-                stepText="向量计算\n计算相关向量，证明平行或垂直关系。",
-                videoTimestamp=10000
+                stepText="If the issue keeps happening, check the Dify ANSWER payload and LaTeX cleanup logic.",
+                videoTimestamp=10000,
             ),
         ],
-        solutionVideoUrl=f"{EXTERNAL_URL}/static/videos/error.mp4"
+        solutionVideoUrl=mock_video_url,
+        videoStatus="ready",
     )

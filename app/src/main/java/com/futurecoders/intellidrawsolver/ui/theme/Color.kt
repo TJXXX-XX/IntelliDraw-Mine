@@ -26,5 +26,5 @@ val TextGray = Color(0xFF94A3B8)        // 次要灰字
 val TextDark = Color(0xFF0F172A)        // 主要黑字
 
 // Glassmorphism
-val GlassBg = Color(0xFFFFFF).copy(alpha = 0.05f)
-val GlassBorder = Color(0xFFFFFF).copy(alpha = 0.1f)
+val GlassBg = Color(0xFFFFFFFF).copy(alpha = 0.05f)
+val GlassBorder = Color(0xFFFFFFFF).copy(alpha = 0.1f)

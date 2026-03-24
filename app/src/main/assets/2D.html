@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>2D 数学引擎 - 科学镜像版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/11.8.0/math.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; }
+        #container { width: 100vw; height: 100vh; display: block; }
+        #solution-panel {
+            position: absolute; top: 15px; left: 15px; width: 280px; max-height: 70vh;
+            background: rgba(255, 255, 255, 0.98); border-radius: 8px; padding: 15px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15); display: none; z-index: 1000;
+            font-family: sans-serif; overflow-y: auto; border: 1px solid #eee;
+        }
+    </style>
+</head>
+<body>
+<div id="solution-panel">
+    <div style="font-weight:bold; color:#2e7d32; margin-bottom:10px;">📐 智能解析步骤</div>
+    <div id="solution-text" style="white-space: pre-wrap; font-size: 13px; color: #333; line-height: 1.5;"></div>
+</div>
+<div id="container"></div>
+<script>
+    let scene, camera, renderer, controls, touchPlane;
+    let is2DFunctionMode = true;
+    let objectsMap = {};
+    let scriptRunner = null;
+
+    //拦截 Three.js 的 add 方法，彻底解决标签重叠（变糊）的问题
+    const originalAdd = THREE.Object3D.prototype.add;
+    THREE.Object3D.prototype.add = function(object) {
+        // 如果给点添加的是 Sprite（标签），先把身上原有的 Sprite 删掉
+        if (object && object.type === 'Sprite' && object.name.startsWith('label_')) {
+            const oldLabels = this.children.filter(c => c.type === 'Sprite' && c.name.startsWith('label_'));
+            oldLabels.forEach(l => this.remove(l));
+        }
+        originalAdd.call(this, object);
+    };
+
+
+    function mapCoords(coord) {
+        const [x, y, z] = coord.map(Number);
+        return new THREE.Vector3(y, z || 0, x);
+    }
+
+    // 功能：颜色智能保护 + 实时坐标
+    function createLabel(name, x, y, color = "#000000") {
+    // 1. 颜色标准化处理：处理数字 0xff8800 或 字符串 "0xff8800"
+    let finalColor = color;
+
+    // 如果是数字格式，转为标准的 CSS 十六进制字符串
+    if (typeof color === 'number') {
+        finalColor = '#' + color.toString(16).padStart(6, '0');
+    }
+    // 如果是字符串且以 0x 开头，将其转换为 # 开头，否则 Canvas 不识别
+    else if (typeof color === 'string' && color.startsWith('0x')) {
+        finalColor = '#' + color.substring(2);
+    }
+
+    // 2. 反色逻辑：如果是白色，在白色背景下改用黑色显示
+    const colorStr = String(finalColor).toLowerCase();
+    if (colorStr === '#ffffff' || colorStr === '#fff' || colorStr === '0xffffff') {
+        finalColor = '#000000';
+    }
+
+    // 3. 构建坐标文本
+    const text = `${name}(${Number(x).toFixed(2)}, ${Number(y).toFixed(2)})`;
+
+    // 4. 优化画布分辨率（提高一倍宽高，解决手机端文字发虚、模糊的问题）
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 1024;  // 原来是 512
+    canvas.height = 256; // 原来是 128
+
+    // 5. 绘制文字
+    ctx.fillStyle = finalColor;
+    ctx.font = 'Bold 80px Arial'; // 配合高分辨率画布调大字号
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 20, 128);
+
+    // 6. 生成 Sprite
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearFilter; // 抗锯齿优化
+
+    const spriteMaterial = new THREE.SpriteMaterial({
+        map: texture,
+        depthTest: false
+    });
+
+    const sprite = new THREE.Sprite(spriteMaterial);
+
+    // 7. 设置位置与缩放（保持比例，避免文字拉伸变形）
+    sprite.position.set(0.7, 0.7, 0.05);
+    sprite.scale.set(3.5, 0.85, 1);
+    sprite.renderOrder = 3000;
+    sprite.name = "label_" + name;
+
+    return sprite;
+}
+
+    function drawExplicitAxes(size = 20) {
+        const axisGroup = new THREE.Group();
+        const arrowSize = Math.max(size * 0.02, 0.2);
+        const colors = { x: 0xff4444, y: 0x2e7d32 };
+
+        axisGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-size, 0, 0.01), new THREE.Vector3(size, 0, 0.01)]), new THREE.LineBasicMaterial({color: colors.x, linewidth: 2})));
+        axisGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -size, 0.01), new THREE.Vector3(0, size, 0.01)]), new THREE.LineBasicMaterial({color: colors.y, linewidth: 2})));
+
+        const coneGeom = new THREE.ConeGeometry(arrowSize, arrowSize*2, 8);
+        const headX = new THREE.Mesh(coneGeom, new THREE.MeshBasicMaterial({color: colors.x}));
+        headX.position.set(size, 0, 0.01); headX.rotation.z = -Math.PI/2; axisGroup.add(headX);
+        const headY = new THREE.Mesh(coneGeom, new THREE.MeshBasicMaterial({color: colors.y}));
+        headY.position.set(0, size, 0.01); axisGroup.add(headY);
+
+        scene.add(axisGroup);
+    }
+
+    function initEngine() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xffffff);
+        const container = document.getElementById('container');
+        camera = new THREE.PerspectiveCamera(75, container.clientWidth / container.clientHeight, 0.1, 2000);
+        renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableRotate = false;
+        touchPlane = new THREE.Mesh(new THREE.PlaneGeometry(5000, 5000), new THREE.MeshBasicMaterial({ visible: false }));
+        scene.add(touchPlane);
+        animate();
+    }
+
+    function autoFocus() {
+        const bounds = new THREE.Box3();
+        let hasContent = false;
+        scene.traverse((child) => {
+            if (child.visible && !child.type.includes("Helper") && child !== touchPlane) {
+                if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Sprite) {
+                    bounds.expandByObject(child);
+                    hasContent = true;
+                }
+            }
+        });
+        const center = bounds.getCenter(new THREE.Vector3());
+        const size = bounds.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, 5);
+        const fov = camera.fov * (Math.PI / 180);
+        let cameraDist = (maxDim / 2) / Math.tan(fov / 2);
+
+        camera.position.set(center.x, center.y, cameraDist * 2.2);
+        camera.lookAt(center);
+        controls.target.copy(center);
+        controls.update();
+    }
+
+    window.renderModel = function(jsonData) {
+        // 调用 Android 原生弹窗
+        if(window.AndroidNative) window.AndroidNative.showToast("开始解析数据...");
+        try {
+            while(scene.children.length > 0) scene.remove(scene.children[0]);
+            scene.add(touchPlane); objectsMap = {}; scriptRunner = null;
+            const config = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
+            document.getElementById('solution-text').textContent = config.solution || "";
+            document.getElementById('solution-panel').style.display = config.solution ? 'block' : 'none';
+            scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+
+            if(window.AndroidNative) window.AndroidNative.showToast("解析成功，准备绘制");
+
+            const data = config.model.data;
+            const range = data.x_range || [-10, 10];
+            const span = Math.ceil(Math.max(Math.abs(range[0]), Math.abs(range[1])) * 1.5);
+            const grid = new THREE.GridHelper(span*2, span*2, 0xdddddd, 0xeeeeee);
+            grid.rotation.x = Math.PI / 2; grid.position.z = -0.05; scene.add(grid);
+            drawExplicitAxes(span);
+
+            // --- 核心科学镜像逻辑 ---
+            if (data.expression) {
+                const mathExp = math.compile(data.expression);
+
+                // 【核心修复】：处理函数曲线本身的颜色字符串转数字
+                let curveRawColor = data.color || 0x00aaff;
+                let finalCurveColor;
+                if (typeof curveRawColor === 'string') {
+                    // 如果解析失败，parseInt 会返回 NaN，此时我们 fallback 到黑色 (0x000000)
+                    finalCurveColor = parseInt(curveRawColor, 16) || 0x000000;
+                } else {
+                    finalCurveColor = curveRawColor;
+                }
+
+                const mat = new THREE.LineBasicMaterial({color: finalCurveColor, linewidth: 3});
+                const sym = data.symmetry || "none"; // none, x, y, origin
+
+                const drawBranch = (sx, sy) => {
+                    let pts = [];
+                    for (let x = range[0]; x <= range[1]; x += 0.05) {
+                        const y = mathExp.evaluate({x: x * sx}) * sy;
+                        if (isFinite(y) && !isNaN(y) && Math.abs(y) < span * 2) {
+                            pts.push(new THREE.Vector3(x, y, 0.02));
+                        } else if (pts.length > 1) {
+                            scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+                            pts = [];
+                        }
+                    }
+                    if (pts.length > 1) scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+                };
+
+                drawBranch(1, 1); // 基础支
+                if (sym === "x" || sym === "origin") drawBranch(1, -1);
+                if (sym === "y" || sym === "origin") drawBranch(-1, 1);
+            }
+
+            if (data.points) data.points.forEach(pt => {
+                // 【新增】颜色兼容处理
+                let ptColor = pt.color || 0xffcc00;
+                if (typeof ptColor === 'string' && ptColor.startsWith('0x')) {
+                    ptColor = parseInt(ptColor, 16);
+                }
+
+                const dot = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.12),
+                    new THREE.MeshBasicMaterial({color: ptColor})
+                );
+                dot.position.set(pt.coord[0], pt.coord[1], 0.05);
+                scene.add(dot);
+                objectsMap[pt.name] = dot;
+
+                // 这里的 ptColor 传给标签，确保标签颜色也一致
+                dot.add(createLabel(pt.name, pt.coord[0], pt.coord[1], pt.color || 0x000000));
+            });
+
+            if (data.lines) data.lines.forEach((l) => {
+                // 【核心修复】：不仅处理 id 逻辑，还要彻底转换字符串颜色
+                let rawColor = l.color || 0xff8800;
+                let finalLineColor;
+
+                if (typeof rawColor === 'string') {
+                    // 如果是 0x... 格式，转为整数供 THREE.js 使用
+                    finalLineColor = parseInt(rawColor.replace('#', ''), 16);
+                } else {
+                    finalLineColor = rawColor;
+                }
+
+                const geom = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(l.start[0], l.start[1], 0.02),
+                    new THREE.Vector3(l.end[0], l.end[1], 0.02)
+                ]);
+
+                const color = l.style === 'dashed' ? 0x999999 : finalLineColor;
+                const matL = l.style === 'dashed' ?
+                    new THREE.LineDashedMaterial({color: color, dashSize: 0.5, gapSize: 0.3}) :
+                    new THREE.LineBasicMaterial({color: color, linewidth: 3});
+
+                const line = new THREE.Line(geom, matL);
+                if(l.style==='dashed') line.computeLineDistances();
+                scene.add(line);
+                if (l.id) objectsMap[l.id] = line;
+            });
+
+            if (config.interactive_script) scriptRunner = new Function('mouse', 'objs', 'm', 'THREE', 'scene', 'createLabel', config.interactive_script);
+            autoFocus();
+        } catch (e) {
+            console.error(e);
+            if(window.AndroidNative) window.AndroidNative.showToast("报错了: " + e.message);
+        }
+    };
+
+    function animate() { requestAnimationFrame(animate); renderer.render(scene, camera); }
+    window.addEventListener('pointermove', (e) => {
+        if (!scriptRunner) return;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const m = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+        const ray = new THREE.Raycaster(); ray.setFromCamera(m, camera);
+        const inter = ray.intersectObject(touchPlane);
+        if (inter.length > 0) scriptRunner(inter[0].point, objectsMap, math, THREE, scene, createLabel);
+    });
+    initEngine();
+</script>
+</body>
+</html>

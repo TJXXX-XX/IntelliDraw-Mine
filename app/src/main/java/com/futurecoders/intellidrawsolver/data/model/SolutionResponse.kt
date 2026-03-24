@@ -7,8 +7,15 @@ data class SolutionResponse(
     val problemTitle: String,
 
     @SerializedName("solutionVideoUrl")
-    val solutionVideoUrl: String,
+    val solutionVideoUrl: String? = null,  // 可选，视频可能还在渲染
 
     @SerializedName("solutionSteps")
-    val solutionSteps: List<SolutionStep>
+    val solutionSteps: List<SolutionStep>,
+    
+    @SerializedName("videoTaskId")
+    val videoTaskId: String? = null,  // 视频渲染任务ID
+    
+    @SerializedName("videoStatus")
+    val videoStatus: String = "ready"  // ready, rendering, error
 )
+

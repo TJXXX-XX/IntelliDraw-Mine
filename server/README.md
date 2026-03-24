@@ -45,12 +45,12 @@ python main.py
 或使用 uvicorn：
 
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8080 --reload
+uvicorn main:app --host 0.0.0.0 --port 8081 --reload
 ```
 
 ### 4. 访问API文档
 
-打开浏览器访问: http://localhost:8080/docs
+打开浏览器访问: http://localhost:8081/docs
 
 ## Ubuntu服务器部署
 
@@ -113,7 +113,7 @@ Type=simple
 User=your_username
 WorkingDirectory=/path/to/IntelliDrawSolver/server
 Environment=PATH=/path/to/IntelliDrawSolver/server/venv/bin
-ExecStart=/path/to/IntelliDrawSolver/server/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8080
+ExecStart=/path/to/IntelliDrawSolver/server/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8081
 Restart=always
 
 [Install]
