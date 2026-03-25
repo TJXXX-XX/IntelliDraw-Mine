@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.futurecoders.intellidrawsolver.data.model.SolutionResponse
 import com.futurecoders.intellidrawsolver.data.model.SolutionStep
 import com.futurecoders.intellidrawsolver.data.remote.RetrofitInstance
+import com.futurecoders.intellidrawsolver.data.local.InteractiveTaskManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -55,6 +56,9 @@ class ResultViewModel(
         viewModelScope.launch {
             uiState = ResultUiState.Loading
             try {
+                // 从历史记录进入时没有对应的 JSON_GENERATOR 产物，清理交互任务
+                InteractiveTaskManager.clearTaskId()
+
                 val detail = RetrofitInstance.api.getHistoryDetail(historyId)
                 val normalizedVideoUrl = normalizeVideoUrl(detail.solutionVideoUrl)
                 val response = normalizeSolutionResponse(
@@ -106,6 +110,13 @@ class ResultViewModel(
                 )
 
                 uiState = ResultUiState.Success(normalizedResponse)
+
+                // 缓存最近一次的 3D 交互任务 id，让主界面按钮可直接进入交互页面
+                normalizedResponse.interactiveTaskId?.let { taskId ->
+                    if (taskId.isNotBlank()) {
+                        InteractiveTaskManager.taskId = taskId
+                    }
+                }
 
                 if (normalizedResponse.videoStatus == "rendering" && normalizedResponse.videoTaskId != null) {
                     pollVideoStatus(normalizedResponse.videoTaskId)

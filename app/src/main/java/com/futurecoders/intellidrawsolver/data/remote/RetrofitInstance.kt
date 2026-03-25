@@ -1,5 +1,6 @@
 package com.futurecoders.intellidrawsolver.data.remote
 
+import com.futurecoders.intellidrawsolver.BuildConfig
 import com.futurecoders.intellidrawsolver.data.local.TokenManager
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -11,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 object RetrofitInstance {
 
-    private const val BASE_URL = "http://192.168.95.11:8081/"
+    private val BASE_URL: String = BuildConfig.SERVER_BASE_URL
 
     val baseHttpUrl: HttpUrl = BASE_URL.toHttpUrl()
 

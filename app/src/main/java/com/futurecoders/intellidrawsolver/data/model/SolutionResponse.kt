@@ -16,6 +16,12 @@ data class SolutionResponse(
     val videoTaskId: String? = null,  // 视频渲染任务ID
     
     @SerializedName("videoStatus")
-    val videoStatus: String = "ready"  // ready, rendering, error
+    val videoStatus: String = "ready",  // ready, rendering, error
+
+    @SerializedName("interactiveTaskId")
+    val interactiveTaskId: String? = null,  // 3D 交互 JSON 渲染任务ID
+
+    @SerializedName("interactiveStatus")
+    val interactiveStatus: String = "rendering"  // ready, rendering, error
 )
 

@@ -14,6 +14,8 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import android.view.View
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -30,6 +32,11 @@ import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.futurecoders.intellidrawsolver.data.local.TokenManager
+import com.futurecoders.intellidrawsolver.data.local.InteractiveTaskManager
+import com.futurecoders.intellidrawsolver.data.remote.RetrofitInstance
 
 class InteractiveActivity : AppCompatActivity() {
 
@@ -63,6 +70,22 @@ class InteractiveActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_interactive)
+
+        // 确保 Retrofit 调用能带上 Authorization header
+        TokenManager.init(this)
+        InteractiveTaskManager.init(this)
+
+        val taskIdFromIntent = intent.getStringExtra("interactiveTaskId")
+        val interactiveTaskId = when {
+            !taskIdFromIntent.isNullOrBlank() -> taskIdFromIntent
+            !InteractiveTaskManager.taskId.isNullOrBlank() -> InteractiveTaskManager.taskId
+            else -> null
+        }
+        if (interactiveTaskId.isNullOrBlank()) {
+            Toast.makeText(this, "当前没有可用的3D交互结果，请先解题后再点击。", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
 
         webView = findViewById(R.id.myWebView)
         webView.settings.apply {
@@ -105,27 +128,11 @@ class InteractiveActivity : AppCompatActivity() {
             }
         }
 
-        val btnUpload = findViewById<Button>(R.id.btnUpload)
-        btnUpload.setOnClickListener {
-            if (isDebugMode) {
-                showDebugInputDialog() // Debug 模式：弹窗手动输入
-            } else {
-                pickImageLauncher.launch("image/*") // 正常模式：相册选图
-            }
-        }
+        // 隐藏拍照/选图入口：直接基于解题步骤里产出的 JSON 渲染交互组件
+        findViewById<Button>(R.id.btnUpload).visibility = View.GONE
+        findViewById<Button>(R.id.btnCamera).visibility = View.GONE
 
-        // 【新增】拍照搜题按钮
-        val btnCamera = findViewById<Button>(R.id.btnCamera)
-        btnCamera.setOnClickListener {
-            if (isDebugMode) {
-                showDebugInputDialog() // Debug 模式
-            } else {
-                // 正常拍照逻辑
-                val tempFile = File(cacheDir, "temp_math_problem.jpg")
-                cameraImageUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", tempFile)
-                cameraImageUri?.let { takePictureLauncher.launch(it) }
-            }
-        }
+        renderInteractiveFromTaskId(interactiveTaskId)
     }
 
     // 2. 将图片转为普通的 Byte 数组 (抛弃 Base64)
@@ -158,147 +165,143 @@ class InteractiveActivity : AppCompatActivity() {
 
     // 3. 第一步：先上传图片拿 ID
     private fun uploadImageAndRunDify(imageBytes: ByteArray) {
-        // 重新配置网络客户端，给 AI 充足的思考时间（120秒）
-        val client = OkHttpClient.Builder()
-            .connectTimeout(60, TimeUnit.SECONDS) // 连接超时 60秒
-            .readTimeout(120, TimeUnit.SECONDS)  // 读取（等待大模型思考）超时 120秒
-            .writeTimeout(60, TimeUnit.SECONDS)   // 上传图片超时 60秒
-            .build()
-
-        // 【注意！！！这里必须填入你的 Dify API 密钥】
-        val apiKey = "app-eexAltSLEdBZpE5ywkrjP4Ar"
-
-        val uploadUrl = "https://api.dify.ai/v1/files/upload"
-
-        // 构建文件上传的表单
-        val requestBody = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("user", "android-student-01")
-            .addFormDataPart(
-                "file",
-                "math_problem.jpg",
-                imageBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
-            )
-            .build()
-
-        val uploadRequest = Request.Builder()
-            .url(uploadUrl)
-            .post(requestBody)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .build()
-
-        client.newCall(uploadRequest).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
+        // 直接把图片上传给后端，由后端在同一个 Dify workflow 内拿到 JSON_GENERATOR 输出并返回 taskId
+        lifecycleScope.launch {
+            try {
                 runOnUiThread {
                     Toast.makeText(
                         this@InteractiveActivity,
-                        "图片上传断网了",
-                        Toast.LENGTH_SHORT
+                        "正在上传图片并生成 3D 交互，请稍候...",
+                        Toast.LENGTH_LONG
                     ).show()
                 }
-            }
 
-            override fun onResponse(call: Call, response: Response) {
-                val responseData = response.body?.string()
-                if (response.isSuccessful && responseData != null) {
-                    // 解析上传成功后拿到的文件 ID
-                    val resJson = JSONObject(responseData)
-                    val fileId = resJson.getString("id")
-                    Log.d("DifyResponse", "图片上传成功，拿到ID: $fileId")
+                val requestBody = imageBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
+                val imagePart = MultipartBody.Part.createFormData("image", "photo.jpg", requestBody)
 
-                    // 第一步成功后，紧接着进行第二步：带着 ID 找大模型做题
-                    runWorkflowWithFile(client, apiKey, fileId)
-                } else {
-                    Log.e("DifyResponse", "上传图片报错: $responseData")
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@InteractiveActivity,
-                            "图片传不上去",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            }
-        })
-    }
+                val solveResponse = RetrofitInstance.api.solveProblem(imagePart)
+                val interactiveTaskId = solveResponse.interactiveTaskId
 
-    // 4. 第二步：执行工作流推理
-    private fun runWorkflowWithFile(client: OkHttpClient, apiKey: String, fileId: String) {
-        val url = "https://api.dify.ai/v1/workflows/run"
-
-        // 构建文件对象
-        val fileObj = JSONObject()
-        fileObj.put("type", "image")
-        fileObj.put("transfer_method", "local_file")
-        fileObj.put("upload_file_id", fileId)
-
-        // 将文件对象放入 inputs 的 question 字段
-        val inputsObj = JSONObject()
-        inputsObj.put("question", fileObj)
-
-        val jsonBody = JSONObject()
-        jsonBody.put("inputs", inputsObj)
-        jsonBody.put("response_mode", "blocking")
-        jsonBody.put("user", "android-student-01")
-
-        val filesArray = JSONArray()
-        filesArray.put(fileObj)
-        jsonBody.put("files", filesArray)
-
-        val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .build()
-
-        client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                runOnUiThread {
+                if (interactiveTaskId.isNullOrEmpty()) {
                     Toast.makeText(
                         this@InteractiveActivity,
-                        "大模型分析断网了",
-                        Toast.LENGTH_SHORT
+                        "当前解题命中了缓存，3D 交互需要重新生成（请删除历史或重试）",
+                        Toast.LENGTH_LONG
                     ).show()
+                    return@launch
                 }
-            }
 
-            override fun onResponse(call: Call, response: Response) {
-                val responseData = response.body?.string()
-                Log.d("DifyResponse", "大模型返回了: $responseData")
-
-                if (response.isSuccessful && responseData != null) {
-                    try {
-                        val resJson = JSONObject(responseData)
-                        val outputs = resJson.getJSONObject("data").getJSONObject("outputs")
-                        val llmJsonOutput = outputs.getString("result") // 获取 Dify 返回的原始 JSON 字符串
-
-                        runOnUiThread {
-                            renderFromRawJson(llmJsonOutput)
+                // 轮询等待 JSON_GENERATOR 生成完成
+                var retryCount = 0
+                val maxRetries = 60
+                while (retryCount < maxRetries) {
+                    val status = RetrofitInstance.api.getInteractiveStatus(interactiveTaskId)
+                    when (status.status) {
+                        "ready" -> {
+                            val json = status.interactiveJson
+                            if (!json.isNullOrBlank()) {
+                                renderFromRawJson(json)
+                                return@launch
+                            } else {
+                                Toast.makeText(
+                                    this@InteractiveActivity,
+                                    "3D 交互 JSON 为空",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                        runOnUiThread {
+
+                        "error" -> {
                             Toast.makeText(
                                 this@InteractiveActivity,
-                                "数据解析或页面切换失败",
-                                Toast.LENGTH_SHORT
+                                "3D 交互生成失败: ${status.message}",
+                                Toast.LENGTH_LONG
                             ).show()
+                            return@launch
+                        }
+
+                        else -> {
+                            delay(2000)
+                            retryCount++
                         }
                     }
-                } else {
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@InteractiveActivity,
-                            "大模型 API 报错了",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                }
+
+                Toast.makeText(
+                    this@InteractiveActivity,
+                    "3D 交互生成超时，请稍后重试",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Toast.makeText(
+                    this@InteractiveActivity,
+                    "生成 3D 交互失败: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun renderInteractiveFromTaskId(interactiveTaskId: String) {
+        lifecycleScope.launch {
+            try {
+                Toast.makeText(this@InteractiveActivity, "正在加载 3D 交互组件...", Toast.LENGTH_LONG).show()
+
+                var retryCount = 0
+                val maxRetries = 60
+
+                while (retryCount < maxRetries) {
+                    val status = RetrofitInstance.api.getInteractiveStatus(interactiveTaskId)
+                    when (status.status) {
+                        "ready" -> {
+                            val json = status.interactiveJson
+                            if (!json.isNullOrBlank()) {
+                                renderFromRawJson(json)
+                            } else {
+                                Toast.makeText(
+                                    this@InteractiveActivity,
+                                    "3D 交互 JSON 为空",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            return@launch
+                        }
+
+                        "error" -> {
+                            Toast.makeText(
+                                this@InteractiveActivity,
+                                "3D 交互生成失败: ${status.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@launch
+                        }
+
+                        else -> {
+                            delay(2000)
+                            retryCount++
+                        }
                     }
                 }
+
+                Toast.makeText(
+                    this@InteractiveActivity,
+                    "3D 交互生成超时，请稍后重试",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Toast.makeText(
+                    this@InteractiveActivity,
+                    "加载 3D 交互失败: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
             }
-        })
+        }
     }
+
+    // 4. runWorkflowWithFile 已废弃：3D 交互不再由 App 直连 Dify
 
     // 辅助工具：压缩图片
     private fun scaleBitmap(bitmap: Bitmap, maxSideLength: Int): Bitmap {

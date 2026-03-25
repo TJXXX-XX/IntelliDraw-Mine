@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from config import EXTERNAL_URL, IMAGE_OUTPUT_DIR, normalize_base_url
 from database import SessionLocal, get_db
 from models import db_models
-from models.schemas import SolutionResponse, SolutionStep, VideoStatusResponse
+from models.schemas import SolutionResponse, SolutionStep, VideoStatusResponse, InteractiveStatusResponse
 from routers.auth import get_current_user
 from services.dify_service import dify_service
 from services.manim_service import manim_service
@@ -26,6 +26,7 @@ from services.vector_service import vector_service
 router = APIRouter(prefix="/api", tags=["solve"])
 
 video_tasks: Dict[str, dict] = {}
+interactive_tasks: Dict[str, dict] = {}
 MATCH_THRESHOLD = 0.78
 
 
@@ -221,36 +222,65 @@ async def solve_problem(
                 print(f"[MATCH] cache matching failed: {exc}")
 
         try:
-            manim_code, dify_result = await dify_service.solve_problem(image_data)
-            print(f"Dify solve succeeded. manim_code_length={len(manim_code) if manim_code else 0}")
+            # --- Dify 里程碑：先拿“解题步骤”，再等待“manim_code”渲染视频 ---
+            steps_queue: asyncio.Queue = asyncio.Queue()
+            manim_code_queue: asyncio.Queue = asyncio.Queue()
+            interactive_json_queue: asyncio.Queue = asyncio.Queue()
+
+            dify_stream_task = asyncio.create_task(
+                dify_service.solve_problem_stream(
+                    image_data,
+                    steps_queue,
+                    manim_code_queue,
+                    interactive_json_queue,
+                )
+            )
+
+            # 避免 dify_stream_task 异常无人消费导致的 warning
+            def _consume_task_result(t: asyncio.Task):
+                try:
+                    t.result()
+                except Exception as exc:
+                    print(f"[DifyStream] task finished with error: {exc}")
+
+            dify_stream_task.add_done_callback(_consume_task_result)
+
+            try:
+                dify_result = await asyncio.wait_for(steps_queue.get(), timeout=120)
+            except asyncio.TimeoutError:
+                print("[DifyStream] timeout waiting for QUESTION_SOLVER result; return fallback steps.")
+                dify_stream_task.cancel()
+                return _get_mock_response(public_base_url)
+
+            if not dify_result:
+                print("Dify returned empty structured result, falling back.")
+                dify_stream_task.cancel()
+                return _get_mock_response(public_base_url)
+
+            solution_steps = _convert_steps(dify_result.steps)
+            problem_title = getattr(dify_result, "title", None) or _extract_title(dify_result.analysis)
+
+            steps_json = json.dumps(
+                [
+                    {
+                        "stepNumber": step.stepNumber,
+                        "stepText": step.stepText,
+                        "videoTimestamp": step.videoTimestamp,
+                    }
+                    for step in solution_steps
+                ],
+                ensure_ascii=False,
+            )
+
         except Exception as exc:
             import traceback
 
-            print("========== Dify call failed ==========")
+            print("========== Dify streaming call failed ==========")
             print(f"type: {type(exc).__name__}")
             print(f"message: {exc}")
             print(traceback.format_exc())
             print("======================================")
             return _get_mock_response(public_base_url)
-
-        if not dify_result:
-            print("Dify returned no structured result, falling back.")
-            return _get_mock_response(public_base_url)
-
-        solution_steps = _convert_steps(dify_result.steps)
-        problem_title = getattr(dify_result, "title", None) or _extract_title(dify_result.analysis)
-
-        steps_json = json.dumps(
-            [
-                {
-                    "stepNumber": step.stepNumber,
-                    "stepText": step.stepText,
-                    "videoTimestamp": step.videoTimestamp,
-                }
-                for step in solution_steps
-            ],
-            ensure_ascii=False,
-        )
 
         vec_json = None
         if target_vec is not None and vector_service.available:
@@ -273,49 +303,60 @@ async def solve_problem(
         db.commit()
 
         video_url = None
-        video_task_id = None
-        video_status = "ready"
+        video_task_id = str(uuid.uuid4())[:8]
+        video_status = "rendering"
 
-        if manim_code:
-            video_task_id = str(uuid.uuid4())[:8]
-            video_status = "rendering"
+        video_tasks[video_task_id] = {
+            "status": "rendering",
+            "progress": 0,
+            "video_url": None,
+            "manim_code": None,
+            "message": "Waiting for Dify manim code...",
+            "question_id": new_question.id,
+            "public_base_url": public_base_url,
+        }
 
-            video_tasks[video_task_id] = {
-                "status": "rendering",
-                "progress": 0,
-                "video_url": None,
-                "manim_code": manim_code,
-                "message": "Rendering video...",
-                "question_id": new_question.id,
-                "public_base_url": public_base_url,
-            }
+        interactive_tasks[video_task_id] = {
+            "status": "rendering",
+            "progress": 0,
+            "interactive_json": None,
+            "message": "Waiting for Dify JSON_GENERATOR...",
+        }
 
-            print(f"[INFO] Created video task: {video_task_id}")
+        print(f"[INFO] Created video task (steps returned early): {video_task_id}")
 
-            if background_tasks:
-                background_tasks.add_task(
-                    _render_video_background,
+        if background_tasks:
+            background_tasks.add_task(
+                _render_video_background_wait_code,
+                video_task_id,
+                manim_code_queue,
+                new_question.id,
+                public_base_url,
+            )
+
+            background_tasks.add_task(
+                _render_interactive_background_wait_json,
+                video_task_id,
+                interactive_json_queue,
+            )
+        else:
+            asyncio.create_task(
+                _render_video_background_wait_code(
                     video_task_id,
-                    manim_code,
+                    manim_code_queue,
                     new_question.id,
                     public_base_url,
                 )
-            else:
-                asyncio.create_task(
-                    _render_video_background(
-                        video_task_id,
-                        manim_code,
-                        new_question.id,
-                        public_base_url,
-                    )
-                )
-        else:
-            video_url = manim_service.get_mock_video_url(public_base_url)
-            new_question.video_url = video_url
-            db.commit()
-            print(f"[DEBUG] No manim code returned, using fallback video: {video_url}")
+            )
 
-        print(f"[INFO] Returning steps immediately. video_task_id={video_task_id}")
+            asyncio.create_task(
+                _render_interactive_background_wait_json(
+                    video_task_id,
+                    interactive_json_queue,
+                )
+            )
+
+        print(f"[INFO] Returning steps early. video_task_id={video_task_id}")
 
         return SolutionResponse(
             problemTitle=problem_title,
@@ -323,6 +364,8 @@ async def solve_problem(
             solutionVideoUrl=video_url,
             videoTaskId=video_task_id,
             videoStatus=video_status,
+            interactiveTaskId=video_task_id,
+            interactiveStatus="rendering",
         )
     except Exception as exc:
         print(f"Solve route failed: {exc}")
@@ -388,6 +431,114 @@ async def _render_video_background(
         )
 
 
+async def _render_video_background_wait_code(
+    task_id: str,
+    manim_code_queue: "asyncio.Queue[Optional[str]]",
+    question_id: int = None,
+    public_base_url: Optional[str] = None,
+):
+    """
+    Wait for manim_code from dify streaming, then render video.
+    This keeps solve_problem from blocking on the full Dify workflow.
+    """
+    try:
+        print(f"[BACKGROUND] Wait manim_code for task {task_id}")
+        video_tasks[task_id]["progress"] = 0
+        video_tasks[task_id]["message"] = "Waiting for Dify manim code..."
+
+        manim_code = await manim_code_queue.get()
+        if manim_code:
+            video_tasks[task_id]["message"] = "Rendering video..."
+            video_url = await manim_service.render_video(manim_code, public_base_url)
+        else:
+            video_url = None
+
+        if not video_url:
+            video_url = manim_service.get_mock_video_url(public_base_url)
+            message = "Video render failed, using fallback video."
+        else:
+            message = "Video rendered successfully."
+
+        video_tasks[task_id].update(
+            {
+                "status": "ready",
+                "progress": 100,
+                "video_url": video_url,
+                "message": message,
+            }
+        )
+
+        if question_id is not None:
+            db_session = SessionLocal()
+            try:
+                question = (
+                    db_session.query(db_models.QuestionBank)
+                    .filter(db_models.QuestionBank.id == question_id)
+                    .first()
+                )
+                if question:
+                    question.video_url = video_url
+                    db_session.commit()
+                    print(f"[BACKGROUND] Updated question {question_id} with video URL.")
+            finally:
+                db_session.close()
+    except Exception as exc:
+        print(f"[BACKGROUND] Render task {task_id} failed: {exc}")
+        fallback_url = manim_service.get_mock_video_url(public_base_url)
+        video_tasks[task_id].update(
+            {
+                "status": "error",
+                "progress": 100,
+                "video_url": fallback_url,
+                "message": f"Render failed: {exc}",
+            }
+        )
+
+
+async def _render_interactive_background_wait_json(
+    task_id: str,
+    interactive_json_queue: "asyncio.Queue[Optional[str]]",
+):
+    """
+    Wait for JSON_GENERATOR output, then mark interactive task ready.
+    Front-end renders using the raw JSON string.
+    """
+    try:
+        print(f"[BACKGROUND] Wait interactive json for task {task_id}")
+        interactive_tasks[task_id]["progress"] = 0
+        interactive_tasks[task_id]["message"] = "Waiting for Dify JSON_GENERATOR..."
+
+        interactive_json = await interactive_json_queue.get()
+        if interactive_json:
+            interactive_tasks[task_id].update(
+                {
+                    "status": "ready",
+                    "progress": 100,
+                    "interactive_json": interactive_json,
+                    "message": "Interactive JSON ready.",
+                }
+            )
+        else:
+            interactive_tasks[task_id].update(
+                {
+                    "status": "error",
+                    "progress": 100,
+                    "interactive_json": None,
+                    "message": "Interactive JSON not available.",
+                }
+            )
+    except Exception as exc:
+        print(f"[BACKGROUND] Interactive task {task_id} failed: {exc}")
+        interactive_tasks[task_id].update(
+            {
+                "status": "error",
+                "progress": 100,
+                "interactive_json": None,
+                "message": f"Interactive generation failed: {exc}",
+            }
+        )
+
+
 @router.get("/video/status/{task_id}", response_model=VideoStatusResponse)
 async def get_video_status(task_id: str):
     if task_id not in video_tasks:
@@ -398,6 +549,21 @@ async def get_video_status(task_id: str):
         taskId=task_id,
         status=task["status"],
         videoUrl=task.get("video_url"),
+        progress=task.get("progress", 0),
+        message=task.get("message", ""),
+    )
+
+
+@router.get("/interactive/status/{task_id}", response_model=InteractiveStatusResponse)
+async def get_interactive_status(task_id: str):
+    if task_id not in interactive_tasks:
+        raise HTTPException(status_code=404, detail="Interactive task not found")
+
+    task = interactive_tasks[task_id]
+    return InteractiveStatusResponse(
+        taskId=task_id,
+        status=task["status"],
+        interactiveJson=task.get("interactive_json"),
         progress=task.get("progress", 0),
         message=task.get("message", ""),
     )

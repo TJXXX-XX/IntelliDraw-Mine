@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.futurecoders.intellidrawsolver.data.local.TokenManager
+import com.futurecoders.intellidrawsolver.data.local.InteractiveTaskManager
 import com.futurecoders.intellidrawsolver.navigation.AppNavHost
 import com.futurecoders.intellidrawsolver.navigation.Screen
 import com.futurecoders.intellidrawsolver.ui.theme.IntelliDrawSolverTheme
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
         // 初始化Token管理器
         TokenManager.init(this)
+        InteractiveTaskManager.init(this)
 
         setContent {
             IntelliDrawSolverTheme {
@@ -46,8 +48,20 @@ class MainActivity : ComponentActivity() {
                         // 2. 顶层：你的 3D 交互入口按钮
                         Button(
                             onClick = {
+                                val interactiveTaskId = InteractiveTaskManager.taskId
+                                if (interactiveTaskId.isNullOrEmpty()) {
+                                    // 没有可用的交互任务（通常是还没做解题，或命中了题库缓存但未生成交互 JSON）
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "当前没有可用的3D交互结果，请先解题后再点击。",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                    return@Button
+                                }
+
                                 // 魔法发生的地方：从 Compose 跳转到你的 XML 经典页面
                                 val intent = Intent(context, InteractiveActivity::class.java)
+                                intent.putExtra("interactiveTaskId", interactiveTaskId)
                                 context.startActivity(intent)
                             },
                             modifier = Modifier

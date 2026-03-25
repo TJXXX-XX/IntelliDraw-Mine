@@ -2,9 +2,11 @@
 Dify workflow integration.
 """
 
+import asyncio
 import json
 import re
-from typing import Optional, Tuple
+import time
+from typing import Optional, Tuple, Any, Dict
 
 import httpx
 
@@ -20,6 +22,31 @@ class DifyService:
     def __init__(self):
         self.api_key = DIFY_API_KEY
         self.base_url = DIFY_BASE_URL
+
+    def _extract_node_title_and_outputs(self, event_data: dict) -> tuple[Optional[str], Dict[str, Any]]:
+        """
+        Dify streaming event payload varies between versions/workflow types.
+        This helper tries a few common places to get node title + outputs.
+        """
+        data = event_data.get("data") or {}
+
+        # Typical shapes:
+        # - data: { "title": "...", "outputs": {...} }
+        # - data: { "node": { "title": "..." }, "outputs": {...} }
+        node_title = data.get("title")
+        if not node_title and isinstance(data.get("node"), dict):
+            node_title = data.get("node", {}).get("title")
+
+        outputs = data.get("outputs") or {}
+        if not isinstance(outputs, dict):
+            outputs = {}
+        return node_title, outputs
+
+    def _pick_first_present(self, outputs: Dict[str, Any], keys: tuple[str, ...]) -> Any:
+        for k in keys:
+            if k in outputs and outputs[k] is not None:
+                return outputs[k]
+        return None
 
     async def solve_problem(self, image_data: bytes) -> Tuple[Optional[str], Optional[DifyResult]]:
         file_id = await self._upload_file(image_data)
@@ -117,6 +144,210 @@ class DifyService:
         except httpx.RequestError as exc:
             print(f"Dify request failed: {exc}")
             raise Exception(f"Dify workflow request failed: {exc}")
+
+    async def solve_problem_stream(
+        self,
+        image_data: bytes,
+        steps_queue: "asyncio.Queue[DifyResult]",
+        manim_code_queue: "asyncio.Queue[Optional[str]]",
+        interactive_json_queue: "asyncio.Queue[Optional[str]]",
+        node_steps_title: str = "QUESTION_SOLVER",
+        node_interactive_title: str = "JSON_GENERATOR",
+    ) -> None:
+        """
+        Stream Dify workflow and push milestones into queues:
+        - When QUESTION_SOLVER node finishes: parse steps JSON and push DifyResult to steps_queue.
+        - When JSON_GENERATOR node finishes: push 3D interactive JSON string to interactive_json_queue.
+        - When workflow finishes: push manim_code (may be None) to manim_code_queue.
+
+        This enables solve.py to return early (steps first) without waiting for the full workflow.
+        """
+        upload_start = time.monotonic()
+        file_id = await self._upload_file(image_data)
+        upload_elapsed = time.monotonic() - upload_start
+        if not file_id:
+            # Unblock consumers (background tasks) to avoid hanging.
+            await manim_code_queue.put(None)
+            raise Exception("Failed to upload image to Dify.")
+        print(f"[DifyStream] upload done in {upload_elapsed:.2f}s file_id={file_id}")
+
+        steps_sent = False
+        manim_sent = False
+        interactive_sent = False
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "inputs": {
+                "image_input": {
+                    "type": "image",
+                    "transfer_method": "local_file",
+                    "upload_file_id": file_id,
+                }
+            },
+            "response_mode": "streaming",
+            "user": "android-app-user",
+        }
+
+        try:
+            async with _http_client(300.0) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/workflows/run",
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    workflow_start = time.monotonic()
+                    print(f"[DifyStream] workflow stream opened after upload. start_t=0.00s")
+                    if response.status_code >= 400:
+                        error_detail = (await response.aread()).decode("utf-8", errors="replace")
+                        raise Exception(
+                            f"Dify workflow failed ({response.status_code}): {error_detail[:500]}"
+                        )
+
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+
+                        try:
+                            event_data = json.loads(line[6:])
+                        except json.JSONDecodeError:
+                            continue
+
+                        event_type = event_data.get("event", "")
+
+                        if event_type == "node_finished":
+                            elapsed = time.monotonic() - workflow_start
+                            node_title, outputs = self._extract_node_title_and_outputs(event_data)
+                            print(
+                                f"[DifyStream] node_finished title={node_title or 'unknown'} t={elapsed:.2f}s "
+                                f"outputs_keys={list(outputs.keys())[:8]}"
+                            )
+
+                            # 解题步骤：监听 QUESTION_SOLVER
+                            if node_title == node_steps_title and not steps_sent:
+                                answer_payload = self._pick_first_present(
+                                    outputs,
+                                    (
+                                        "text",
+                                        "ANSWER",
+                                        "answer",
+                                        "value",
+                                        "output",
+                                        "result",
+                                    ),
+                                )
+                                if answer_payload is not None:
+                                    parse_start = time.monotonic()
+                                    dify_result = self._parse_answer_payload(answer_payload)
+                                    parse_elapsed = time.monotonic() - parse_start
+                                    if dify_result:
+                                        print(
+                                            f"[DifyStream] parsed steps from {node_steps_title} in {parse_elapsed:.2f}s "
+                                            f"(since workflow {elapsed:.2f}s), step_count={len(dify_result.steps)}"
+                                        )
+                                        await steps_queue.put(dify_result)
+                                        steps_sent = True
+
+                            # 3D 交互 JSON：监听 JSON_GENERATOR
+                            if node_title == node_interactive_title and not interactive_sent:
+                                interactive_payload = self._pick_first_present(
+                                    outputs,
+                                    (
+                                        "result",
+                                        "text",
+                                        "output",
+                                        "value",
+                                        "json",
+                                        "interactive",
+                                    ),
+                                )
+
+                                interactive_json: Optional[str] = None
+                                if isinstance(interactive_payload, str):
+                                    interactive_json = interactive_payload
+                                elif interactive_payload is not None:
+                                    interactive_json = json.dumps(
+                                        interactive_payload,
+                                        ensure_ascii=False,
+                                        separators=(",", ":"),
+                                    )
+
+                                if interactive_json is not None:
+                                    await interactive_json_queue.put(interactive_json)
+                                    interactive_sent = True
+
+                        if event_type == "workflow_finished":
+                            total_elapsed = time.monotonic() - workflow_start
+                            workflow_outputs = event_data.get("data", {}).get("outputs", {}) or {}
+                            print(f"[DifyStream] workflow_finished t={total_elapsed:.2f}s")
+                            manim_code, dify_result = self._parse_workflow_outputs(workflow_outputs)
+
+                            if not steps_sent and dify_result:
+                                await steps_queue.put(dify_result)
+                                steps_sent = True
+
+                            if not manim_sent:
+                                await manim_code_queue.put(manim_code)
+                                manim_sent = True
+
+                            # workflow_finished 时兜底拿 interactive_json
+                            if not interactive_sent:
+                                interactive_payload = self._pick_first_present(
+                                    workflow_outputs,
+                                    (
+                                        "result",
+                                        "text",
+                                        "output",
+                                        "value",
+                                    ),
+                                )
+
+                                interactive_json: Optional[str] = None
+                                if isinstance(interactive_payload, str):
+                                    interactive_json = interactive_payload
+                                elif interactive_payload is not None:
+                                    interactive_json = json.dumps(
+                                        interactive_payload,
+                                        ensure_ascii=False,
+                                        separators=(",", ":"),
+                                    )
+
+                                await interactive_json_queue.put(interactive_json)
+                                interactive_sent = True
+
+                            break
+
+                        if event_type == "error":
+                            elapsed = time.monotonic() - workflow_start
+                            print(f"[DifyStream] workflow error t={elapsed:.2f}s msg={event_data.get('message')}")
+                            raise Exception(event_data.get("message", "Unknown Dify workflow error"))
+
+            # In case workflow_finished didn't arrive for some reason, unblock consumers.
+            if not manim_sent:
+                await manim_code_queue.put(None)
+            if not interactive_sent:
+                await interactive_json_queue.put(None)
+            if not steps_sent:
+                # Push a minimal fallback so solve.py won't hang.
+                fallback = self._create_fallback_result("")
+                if fallback is None:
+                    fallback = DifyResult(analysis="", steps=[], final_answer="")
+                await steps_queue.put(fallback)
+        except Exception as exc:
+            print(f"[DifyStream] failed: {exc}")
+            if not manim_sent:
+                await manim_code_queue.put(None)
+            if not interactive_sent:
+                await interactive_json_queue.put(None)
+            if not steps_sent:
+                fallback = self._create_fallback_result(str(exc))
+                if fallback is None:
+                    fallback = DifyResult(analysis="解析失败", steps=[], final_answer="")
+                await steps_queue.put(fallback)
+            raise
 
     def _parse_workflow_outputs(self, outputs: dict) -> Tuple[Optional[str], Optional[DifyResult]]:
         print(f"Parsing workflow outputs. keys={list(outputs.keys())}")

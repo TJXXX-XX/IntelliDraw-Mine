@@ -1,4 +1,4 @@
-﻿package com.futurecoders.intellidrawsolver.ui.screens.history
+package com.futurecoders.intellidrawsolver.ui.screens.history
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +27,22 @@ class HistoryViewModel : ViewModel() {
                 historyList = RetrofitInstance.api.getUserHistory()
             } catch (e: Exception) {
                 errorMessage = e.message ?: "获取历史记录失败"
+            } finally {
+                isLoading = false
+            }
+        }
+    }
+
+    fun deleteHistory(historyId: Int) {
+        viewModelScope.launch {
+            isLoading = true
+            errorMessage = null
+            try {
+                // 后端会删除 UserHistory，并在不再被其它历史引用时删除 QuestionBank 缓存
+                RetrofitInstance.api.deleteHistory(historyId)
+                historyList = RetrofitInstance.api.getUserHistory()
+            } catch (e: Exception) {
+                errorMessage = e.message ?: "删除历史记录失败"
             } finally {
                 isLoading = false
             }

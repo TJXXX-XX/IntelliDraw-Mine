@@ -2,6 +2,7 @@ package com.futurecoders.intellidrawsolver.data.remote
 
 import com.futurecoders.intellidrawsolver.data.model.HistoryDetailResponse
 import com.futurecoders.intellidrawsolver.data.model.HistoryResponse
+import com.futurecoders.intellidrawsolver.data.model.InteractiveStatusResponse
 import com.futurecoders.intellidrawsolver.data.model.SolutionResponse
 import com.futurecoders.intellidrawsolver.data.model.VideoStatusResponse
 import okhttp3.MultipartBody
@@ -13,6 +14,7 @@ import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.Part
 import retrofit2.http.Path
+import retrofit2.http.DELETE
 
 /**
  * 定义与后端服务器通信的 API 接口。
@@ -60,5 +62,15 @@ interface ApiService {
     suspend fun getHistoryDetail(
         @Path("historyId") historyId: Int
     ): HistoryDetailResponse
+
+    @DELETE("/api/history/{historyId}")
+    suspend fun deleteHistory(
+        @Path("historyId") historyId: Int
+    ): Map<String, String>
+
+    @GET("/api/interactive/status/{taskId}")
+    suspend fun getInteractiveStatus(
+        @Path("taskId") taskId: String
+    ): InteractiveStatusResponse
 }
 
