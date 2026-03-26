@@ -203,6 +203,15 @@ class AITutorViewModel : ViewModel() {
     }
     
     /**
+     * 设置初始问题（用于从其他地方传入问题）
+     */
+    fun setInitialQuestion(question: String) {
+        if (question.isNotBlank()) {
+            sendMessageStream(question)
+        }
+    }
+    
+    /**
      * 清空聊天记录
      */
     fun clearChat() {
