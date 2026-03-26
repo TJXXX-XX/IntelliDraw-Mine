@@ -95,12 +95,9 @@ class InteractiveActivity : AppCompatActivity() {
             }
         }
 
-        // 底部导航按钮：解题步骤 / 实时交互
-        findViewById<Button>(R.id.btnUpload).setOnClickListener {
-            finish()
-        }
-        findViewById<Button>(R.id.btnCamera).setOnClickListener {
-            // 当前页就是实时交互，不需要额外动作
+        // 返回解题按钮
+        findViewById<Button>(R.id.btnBackToResult).setOnClickListener {
+            finish() // 直接销毁当前页，返回上一层解题页
         }
 
         if (!interactiveJson.isNullOrBlank()) {

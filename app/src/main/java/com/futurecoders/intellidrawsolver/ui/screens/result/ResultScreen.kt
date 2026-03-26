@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,7 +40,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -200,20 +201,7 @@ fun SuccessWithBottomTabs(
             }
         }
 
-        FloatingActionButton(
-            onClick = { showAITutorDialog = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = bottomBarHeight + 16.dp)
-                .shadow(8.dp, CircleShape),
-            containerColor = TechBlue,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Chat,
-                contentDescription = "AI 助教",
-                tint = Color.White,
-            )
-        }
+
 
         if (showAITutorDialog) {
             com.futurecoders.intellidrawsolver.ui.screens.aitutor.AITutorBottomSheet(
@@ -222,87 +210,63 @@ fun SuccessWithBottomTabs(
             )
         }
 
-        // 底部栏仅作为按钮：点击“实时交互”= 原来的“进入3D交互”
+        // 统一底部操作栏：问助教 + 3D交互
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(bottomBarHeight),
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
+                .navigationBarsPadding() // 确保适配安卓底栏高度
+                .height(72.dp),
+            tonalElevation = 8.dp,
+            shadowElevation = 16.dp,
             color = Color.White,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 复制 InteractiveActivity 底部两个按钮的样式（颜色/间距/高度）
+                // 按钮 A：问助教
                 Button(
-                    onClick = { /* 当前页就是解题步骤 */ },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                    onClick = { showAITutorDialog = true }, // 触发原有的助教弹窗逻辑
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFE3F2FD),
-                        contentColor = Color(0xFF2196F3),
+                        containerColor = Color(0xFFF1F5F9), // 浅灰色，作为次要功能
+                        contentColor = TechBlue
                     ),
-                    elevation = ButtonDefaults.buttonElevation(
-                        defaultElevation = 0.dp,
-                        pressedElevation = 0.dp,
-                        disabledElevation = 0.dp,
-                    ),
-                    contentPadding = PaddingValues(vertical = 0.dp),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(0.dp)
                 ) {
-                    Text(
-                        text = "解题步骤",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF2196F3),
-                    )
+                    Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("问助教", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
+                // 按钮 B：3D 交互
                 Button(
                     onClick = {
                         val json = solution.interactiveJson?.takeIf { it.isNotBlank() }
                         val taskId = solution.interactiveTaskId?.takeIf { it.isNotBlank() }
                         if (json.isNullOrBlank() && taskId.isNullOrBlank()) {
-                            Toast.makeText(context, "当前没有可用的3D交互数据", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "3D数据正在生成中，请稍后...", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
-
                         val intent = Intent(context, com.futurecoders.intellidrawsolver.InteractiveActivity::class.java)
-                        if (!json.isNullOrBlank()) {
-                            intent.putExtra("interactiveJson", json)
-                        } else {
-                            intent.putExtra("interactiveTaskId", taskId)
-                        }
+                        intent.putExtra("interactiveJson", json)
+                        intent.putExtra("interactiveTaskId", taskId)
                         context.startActivity(intent)
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2196F3),
-                        contentColor = Color.White,
+                        containerColor = TechBlue, // 鲜艳蓝色，作为核心卖点
+                        contentColor = Color.White
                     ),
-                    elevation = ButtonDefaults.buttonElevation(
-                        defaultElevation = 0.dp,
-                        pressedElevation = 0.dp,
-                        disabledElevation = 0.dp,
-                    ),
-                    contentPadding = PaddingValues(vertical = 0.dp),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(
-                        text = "实时交互",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
+                    Icon(Icons.Filled.OpenInFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("3D交互", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
