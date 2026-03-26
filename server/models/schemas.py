@@ -21,6 +21,7 @@ class SolutionResponse(BaseModel):
     videoStatus: str = "ready"  # ready, rendering, error
     interactiveTaskId: Optional[str] = None  # 3D 交互 JSON 渲染任务ID，用于查询状态
     interactiveStatus: str = "rendering"  # ready, rendering, error
+    interactiveJson: Optional[str] = None  # 3D 交互 JSON（用于直接渲染/历史复用）
 
 
 class VideoStatusResponse(BaseModel):
@@ -108,4 +109,5 @@ class HistoryDetailResponse(BaseModel):
     solutionSteps: list[SolutionStep]
     solutionVideoUrl: str
     created_at: str
+    interactiveJson: Optional[str] = None
 

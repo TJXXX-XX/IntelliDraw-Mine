@@ -21,6 +21,7 @@ class QuestionBank(Base):
     solution_steps = Column(Text) # JSON 格式的解题步骤
     video_url = Column(String) # 对应的视频 URL
     image_url = Column(String) # 拍照上传的图片URL
+    interactive_json = Column(Text) # 3D 交互 JSON（用于渲染，不依赖视频）
     problem_vector = Column(Text) # JSON 格式存储的题向量数组(768维)
 
     history_records = relationship("UserHistory", back_populates="question")

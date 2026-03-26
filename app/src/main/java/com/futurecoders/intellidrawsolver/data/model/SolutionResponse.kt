@@ -22,6 +22,9 @@ data class SolutionResponse(
     val interactiveTaskId: String? = null,  // 3D 交互 JSON 渲染任务ID
 
     @SerializedName("interactiveStatus")
-    val interactiveStatus: String = "rendering"  // ready, rendering, error
+    val interactiveStatus: String = "rendering" , // ready, rendering, error
+
+    @SerializedName("interactiveJson")
+    val interactiveJson: String? = null  // 可直接渲染的 3D 交互 JSON
 )
 

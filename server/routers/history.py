@@ -45,6 +45,13 @@ def get_history_detail(history_id: int, db: Session = Depends(get_db), current_u
         raise HTTPException(status_code=404, detail="未找到该历史记录")
         
     q = history.question
+
+    interactive_json = getattr(q, "interactive_json", None)
+    if interactive_json:
+        prefix = interactive_json[:80].replace("\n", "\\n")
+        print(f"[HISTORY] history_id={history_id} interactiveJson_len={len(interactive_json)} prefix={prefix}")
+    else:
+        print(f"[HISTORY] history_id={history_id} interactiveJson is empty")
     
     # 解析存储在数据库中的 JSON 字符串回到列表对象
     steps = []
@@ -62,6 +69,7 @@ def get_history_detail(history_id: int, db: Session = Depends(get_db), current_u
         image_url=q.image_url,
         solutionSteps=steps,
         solutionVideoUrl=q.video_url or "",
+        interactiveJson=interactive_json,
         created_at=history.created_at.strftime("%Y-%m-%d %H:%M:%S")
     )
 

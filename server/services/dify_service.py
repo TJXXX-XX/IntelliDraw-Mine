@@ -48,6 +48,37 @@ class DifyService:
                 return outputs[k]
         return None
 
+    def _extract_valid_interactive_json(self, payload: Any) -> Optional[str]:
+        """
+        Try to convert payload to a valid interactive JSON string.
+        Return None if payload is missing/invalid, so caller can keep waiting.
+        """
+        if payload is None:
+            return None
+
+        if isinstance(payload, str):
+            cleaned = self._clean_interactive_json_text(payload)
+            if not cleaned:
+                return None
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, dict) and isinstance(parsed.get("model"), dict):
+                    return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+            except Exception:
+                return None
+            return None
+
+        if isinstance(payload, (dict, list)):
+            try:
+                text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                parsed = json.loads(text)
+                if isinstance(parsed, dict) and isinstance(parsed.get("model"), dict):
+                    return text
+            except Exception:
+                return None
+
+        return None
+
     async def solve_problem(self, image_data: bytes) -> Tuple[Optional[str], Optional[DifyResult]]:
         file_id = await self._upload_file(image_data)
         if not file_id:
@@ -251,8 +282,13 @@ class DifyService:
                                         await steps_queue.put(dify_result)
                                         steps_sent = True
 
-                            # 3D 交互 JSON：监听 JSON_GENERATOR
-                            if node_title == node_interactive_title and not interactive_sent:
+                            # 3D 交互 JSON：监听 JSON_GENERATOR 及常见别名节点（如“json输出”）
+                            is_interactive_node = (
+                                node_title == node_interactive_title
+                                or (isinstance(node_title, str) and "json" in node_title.lower())
+                                or (isinstance(node_title, str) and "JSON" in node_title)
+                            )
+                            if is_interactive_node and not interactive_sent:
                                 interactive_payload = self._pick_first_present(
                                     outputs,
                                     (
@@ -265,19 +301,15 @@ class DifyService:
                                     ),
                                 )
 
-                                interactive_json: Optional[str] = None
-                                if isinstance(interactive_payload, str):
-                                    interactive_json = interactive_payload
-                                elif interactive_payload is not None:
-                                    interactive_json = json.dumps(
-                                        interactive_payload,
-                                        ensure_ascii=False,
-                                        separators=(",", ":"),
-                                    )
+                                interactive_json = self._extract_valid_interactive_json(interactive_payload)
 
                                 if interactive_json is not None:
                                     await interactive_json_queue.put(interactive_json)
                                     interactive_sent = True
+                                    print(
+                                        f"[DifyStream] interactive_json captured from node={node_title}, "
+                                        f"len={len(interactive_json)}"
+                                    )
 
                         if event_type == "workflow_finished":
                             total_elapsed = time.monotonic() - workflow_start
@@ -305,18 +337,16 @@ class DifyService:
                                     ),
                                 )
 
-                                interactive_json: Optional[str] = None
-                                if isinstance(interactive_payload, str):
-                                    interactive_json = interactive_payload
-                                elif interactive_payload is not None:
-                                    interactive_json = json.dumps(
-                                        interactive_payload,
-                                        ensure_ascii=False,
-                                        separators=(",", ":"),
-                                    )
-
+                                interactive_json = self._extract_valid_interactive_json(interactive_payload)
                                 await interactive_json_queue.put(interactive_json)
                                 interactive_sent = True
+                                if interactive_json is not None:
+                                    print(
+                                        f"[DifyStream] interactive_json captured from workflow_finished, "
+                                        f"len={len(interactive_json)}"
+                                    )
+                                else:
+                                    print("[DifyStream] workflow_finished interactive payload invalid/empty.")
 
                             break
 
@@ -408,6 +438,52 @@ class DifyService:
             except Exception as exc:
                 print(f"Embedded JSON parse failed: {exc}")
         return None
+
+    def _clean_interactive_json_text(self, text: str) -> str:
+        """
+        Dify 的 JSON_GENERATOR 可能会返回带 ```json``` 代码围栏或夹杂说明的文本。
+        这里尽量提取/规整成可被 `JSON.parse` 的合法 JSON 字符串。
+        """
+        candidate = (text or "").strip()
+        if not candidate:
+            return candidate
+
+        # 1) 去掉 ```json ... ``` 围栏
+        code_fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", candidate, flags=re.IGNORECASE)
+        if code_fence_match:
+            candidate = code_fence_match.group(1).strip()
+
+        # 2) 如果整体就是合法 JSON，直接规整输出（保证键值分隔符一致）
+        try:
+            loaded = json.loads(candidate)
+            # 有些工作流会把 JSON 再包一层字符串，此时需要再解析一次
+            if isinstance(loaded, str):
+                inner = loaded.strip()
+                if inner.startswith("{") or inner.startswith("["):
+                    try:
+                        inner_loaded = json.loads(inner)
+                        return json.dumps(inner_loaded, ensure_ascii=False, separators=(",", ":"))
+                    except Exception:
+                        pass
+            # 仅当解析结果为对象/数组时，才返回规整后的 JSON 字符串
+            if isinstance(loaded, (dict, list)):
+                return json.dumps(loaded, ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            pass
+
+        # 3) 尝试从第一个 `{` 到最后一个 `}` 裁剪
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            sub = candidate[start : end + 1].strip()
+            try:
+                loaded = json.loads(sub)
+                return json.dumps(loaded, ensure_ascii=False, separators=(",", ":"))
+            except Exception:
+                pass
+
+        # 4) 最后退回原文本（让前端按原逻辑尝试 parse；失败则报错方便定位）
+        return (text or "").strip()
 
     def _create_fallback_result(self, text: str) -> Optional[DifyResult]:
         try:

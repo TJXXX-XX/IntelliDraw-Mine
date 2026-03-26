@@ -206,6 +206,65 @@ async def solve_problem(
                         steps_data = json.loads(best_match.solution_steps)
                         steps = [SolutionStep(**step) for step in steps_data]
                         status = "ready" if best_match.video_url else "rendering"
+                        cached_interactive_json = getattr(best_match, "interactive_json", None)
+
+                        if cached_interactive_json:
+                            return SolutionResponse(
+                                problemTitle=best_match.problem_title or "Cached solution",
+                                solutionSteps=steps,
+                                solutionVideoUrl=best_match.video_url,
+                                videoTaskId="done_from_cache",
+                                videoStatus=status,
+                                interactiveJson=cached_interactive_json,
+                                interactiveStatus="ready",
+                            )
+
+                        # 缓存命中但交互 JSON 还没落库：后台补生成，避免 3D 入口无数据
+                        interactive_task_id = str(uuid.uuid4())[:8]
+                        interactive_tasks[interactive_task_id] = {
+                            "status": "rendering",
+                            "progress": 0,
+                            "interactive_json": None,
+                            "message": "Waiting for Dify JSON_GENERATOR...",
+                        }
+
+                        steps_queue: asyncio.Queue = asyncio.Queue()
+                        manim_code_queue: asyncio.Queue = asyncio.Queue()
+                        interactive_json_queue: asyncio.Queue = asyncio.Queue()
+
+                        dify_stream_task = asyncio.create_task(
+                            dify_service.solve_problem_stream(
+                                image_data,
+                                steps_queue,
+                                manim_code_queue,
+                                interactive_json_queue,
+                            )
+                        )
+
+                        # 避免 dify_stream_task 异常无人消费导致的 warning
+                        def _consume_task_result(t: asyncio.Task):
+                            try:
+                                t.result()
+                            except Exception as exc:
+                                print(f"[DifyStream] cache-interactive task finished with error: {exc}")
+
+                        dify_stream_task.add_done_callback(_consume_task_result)
+
+                        if background_tasks:
+                            background_tasks.add_task(
+                                _render_interactive_background_wait_json,
+                                interactive_task_id,
+                                interactive_json_queue,
+                                best_match.id,
+                            )
+                        else:
+                            asyncio.create_task(
+                                _render_interactive_background_wait_json(
+                                    interactive_task_id,
+                                    interactive_json_queue,
+                                    best_match.id,
+                                )
+                            )
 
                         return SolutionResponse(
                             problemTitle=best_match.problem_title or "Cached solution",
@@ -213,6 +272,8 @@ async def solve_problem(
                             solutionVideoUrl=best_match.video_url,
                             videoTaskId="done_from_cache",
                             videoStatus=status,
+                            interactiveTaskId=interactive_task_id,
+                            interactiveStatus="rendering",
                         )
 
                     print("[MATCH] no cache hit, continue to Dify workflow")
@@ -338,6 +399,7 @@ async def solve_problem(
                 _render_interactive_background_wait_json,
                 video_task_id,
                 interactive_json_queue,
+                new_question.id,
             )
         else:
             asyncio.create_task(
@@ -353,6 +415,7 @@ async def solve_problem(
                 _render_interactive_background_wait_json(
                     video_task_id,
                     interactive_json_queue,
+                    new_question.id,
                 )
             )
 
@@ -498,6 +561,7 @@ async def _render_video_background_wait_code(
 async def _render_interactive_background_wait_json(
     task_id: str,
     interactive_json_queue: "asyncio.Queue[Optional[str]]",
+    question_id: int | None = None,
 ):
     """
     Wait for JSON_GENERATOR output, then mark interactive task ready.
@@ -518,6 +582,31 @@ async def _render_interactive_background_wait_json(
                     "message": "Interactive JSON ready.",
                 }
             )
+
+            # Persist interactive JSON into cache for future history reuse.
+            if question_id is not None:
+                db_session = SessionLocal()
+                try:
+                    question = (
+                        db_session.query(db_models.QuestionBank)
+                        .filter(db_models.QuestionBank.id == question_id)
+                        .first()
+                    )
+                    if question:
+                        question.interactive_json = interactive_json
+                        db_session.commit()
+                        json_len = len(interactive_json) if interactive_json is not None else 0
+                        prefix = (interactive_json[:80].replace("\n", "\\n") if interactive_json else "")
+                        print(
+                            f"[BACKGROUND] Updated question {question_id} with interactive JSON. "
+                            f"json_len={json_len} prefix={prefix}"
+                        )
+                    else:
+                        print(f"[BACKGROUND] question not found for interactive_json update. question_id={question_id}")
+                except Exception as exc:
+                    print(f"[BACKGROUND] Failed to persist interactive_json. question_id={question_id}, err={exc}")
+                finally:
+                    db_session.close()
         else:
             interactive_tasks[task_id].update(
                 {

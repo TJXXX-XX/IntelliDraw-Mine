@@ -14,7 +14,23 @@ from models import db_models
 from database import engine
 from services.vector_service import vector_service
 
+# SQLite: ensure `question_bank.interactive_json` column exists (no migration tool used).
+def _ensure_interactive_json_column_exists() -> None:
+    try:
+        with engine.begin() as conn:
+            # Works for SQLite.
+            cols = conn.exec_driver_sql("PRAGMA table_info(question_bank)").fetchall()
+            col_names = {c[1] for c in cols}  # c[1] is column name
+            if "interactive_json" not in col_names:
+                print("[DB] Adding column question_bank.interactive_json ...")
+                conn.exec_driver_sql("ALTER TABLE question_bank ADD COLUMN interactive_json TEXT")
+                conn.commit()
+    except Exception as exc:
+        # If the DB is not SQLite or column already exists, we don't want to crash.
+        print(f"[DB] ensure interactive_json column failed (non-fatal): {exc}")
+
 # 初始化数据库表
+_ensure_interactive_json_column_exists()
 db_models.Base.metadata.create_all(bind=engine)
 
 # 启动时打印配置信息

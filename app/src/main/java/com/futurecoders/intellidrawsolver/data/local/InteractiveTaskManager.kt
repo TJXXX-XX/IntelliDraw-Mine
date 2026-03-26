@@ -10,6 +10,7 @@ import android.content.SharedPreferences
 object InteractiveTaskManager {
     private const val PREFS_NAME = "intellidraw_interactive_prefs"
     private const val KEY_INTERACTIVE_TASK_ID = "interactive_task_id"
+    private const val KEY_INTERACTIVE_JSON = "interactive_json"
 
     private lateinit var prefs: SharedPreferences
 
@@ -25,9 +26,36 @@ object InteractiveTaskManager {
             }
         }
 
+    var interactiveJson: String?
+        get() = if (::prefs.isInitialized) prefs.getString(KEY_INTERACTIVE_JSON, null) else null
+        set(value) {
+            if (::prefs.isInitialized) {
+                prefs.edit().putString(KEY_INTERACTIVE_JSON, value).apply()
+            }
+        }
+
     fun clearTaskId() {
         if (::prefs.isInitialized) {
-            prefs.edit().remove(KEY_INTERACTIVE_TASK_ID).apply()
+            prefs.edit()
+                .remove(KEY_INTERACTIVE_TASK_ID)
+                .apply()
+        }
+    }
+
+    fun clearInteractiveJson() {
+        if (::prefs.isInitialized) {
+            prefs.edit()
+                .remove(KEY_INTERACTIVE_JSON)
+                .apply()
+        }
+    }
+
+    fun clearAll() {
+        if (::prefs.isInitialized) {
+            prefs.edit()
+                .remove(KEY_INTERACTIVE_TASK_ID)
+                .remove(KEY_INTERACTIVE_JSON)
+                .apply()
         }
     }
 }

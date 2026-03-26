@@ -56,11 +56,15 @@ class ResultViewModel(
         viewModelScope.launch {
             uiState = ResultUiState.Loading
             try {
-                // 从历史记录进入时没有对应的 JSON_GENERATOR 产物，清理交互任务
-                InteractiveTaskManager.clearTaskId()
+                // 从历史记录进入：先清空旧缓存，避免误用其它题目的 interactiveJson
+                InteractiveTaskManager.clearAll()
 
                 val detail = RetrofitInstance.api.getHistoryDetail(historyId)
                 val normalizedVideoUrl = normalizeVideoUrl(detail.solutionVideoUrl)
+                if (!detail.interactiveJson.isNullOrBlank()) {
+                    InteractiveTaskManager.interactiveJson = detail.interactiveJson
+                }
+
                 val response = normalizeSolutionResponse(
                     SolutionResponse(
                         problemTitle = detail.problemTitle,
@@ -68,6 +72,9 @@ class ResultViewModel(
                         solutionVideoUrl = normalizedVideoUrl,
                         videoTaskId = null,
                         videoStatus = if (normalizedVideoUrl.isNullOrEmpty()) "error" else "ready",
+                        interactiveJson = detail.interactiveJson,
+                        interactiveTaskId = null,
+                        interactiveStatus = if (!detail.interactiveJson.isNullOrBlank()) "ready" else "rendering",
                     )
                 )
 
@@ -85,6 +92,9 @@ class ResultViewModel(
         viewModelScope.launch {
             uiState = ResultUiState.Loading
             try {
+                // 新的解题开始前清理旧的 3D 状态，避免主界面按钮复用到错误 JSON
+                InteractiveTaskManager.clearAll()
+
                 val context = getApplication<Application>().applicationContext
                 val inputStream = context.contentResolver.openInputStream(imageUri)
                 val imageBytes = inputStream?.readBytes()
@@ -111,10 +121,14 @@ class ResultViewModel(
 
                 uiState = ResultUiState.Success(normalizedResponse)
 
-                // 缓存最近一次的 3D 交互任务 id，让主界面按钮可直接进入交互页面
-                normalizedResponse.interactiveTaskId?.let { taskId ->
-                    if (taskId.isNotBlank()) {
-                        InteractiveTaskManager.taskId = taskId
+                // 缓存最近一次的 3D 数据：优先 interactiveJson，其次才是 interactiveTaskId（轮询）
+                if (!normalizedResponse.interactiveJson.isNullOrBlank()) {
+                    InteractiveTaskManager.interactiveJson = normalizedResponse.interactiveJson
+                } else {
+                    normalizedResponse.interactiveTaskId?.let { taskId ->
+                        if (taskId.isNotBlank()) {
+                            InteractiveTaskManager.taskId = taskId
+                        }
                     }
                 }
 
@@ -174,6 +188,8 @@ class ResultViewModel(
             videoState = VideoLoadState.Error("视频加载超时")
         }
     }
+
+    // 交互 JSON 按你的需求：不在 Result 页轮询，进入 InteractiveActivity 时只拉取一次。
 
     private fun updateVideoUrl(videoUrl: String) {
         val currentState = uiState

@@ -48,8 +48,10 @@ class MainActivity : ComponentActivity() {
                         // 2. 顶层：你的 3D 交互入口按钮
                         Button(
                             onClick = {
+                                val interactiveJson = InteractiveTaskManager.interactiveJson
                                 val interactiveTaskId = InteractiveTaskManager.taskId
-                                if (interactiveTaskId.isNullOrEmpty()) {
+
+                                if (interactiveJson.isNullOrBlank() && interactiveTaskId.isNullOrEmpty()) {
                                     // 没有可用的交互任务（通常是还没做解题，或命中了题库缓存但未生成交互 JSON）
                                     android.widget.Toast.makeText(
                                         context,
@@ -61,7 +63,11 @@ class MainActivity : ComponentActivity() {
 
                                 // 魔法发生的地方：从 Compose 跳转到你的 XML 经典页面
                                 val intent = Intent(context, InteractiveActivity::class.java)
-                                intent.putExtra("interactiveTaskId", interactiveTaskId)
+                                if (!interactiveJson.isNullOrBlank()) {
+                                    intent.putExtra("interactiveJson", interactiveJson)
+                                } else {
+                                    intent.putExtra("interactiveTaskId", interactiveTaskId)
+                                }
                                 context.startActivity(intent)
                             },
                             modifier = Modifier
