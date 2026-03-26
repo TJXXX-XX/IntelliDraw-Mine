@@ -1,4 +1,4 @@
-﻿package com.futurecoders.intellidrawsolver.ui.screens.history
+package com.futurecoders.intellidrawsolver.ui.screens.history
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,7 +77,8 @@ fun HistoryScreen(
                         items(viewModel.historyList) { history ->
                             HistoryItemCard(
                                 history = history,
-                                onClick = { onHistoryItemClick(history.id) }
+                                onClick = { onHistoryItemClick(history.id) },
+                                onDelete = { viewModel.deleteHistory(history.id) },
                             )
                         }
                     }
@@ -89,7 +91,8 @@ fun HistoryScreen(
 @Composable
 fun HistoryItemCard(
     history: HistoryResponse,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Card(
         modifier = Modifier
@@ -134,6 +137,17 @@ fun HistoryItemCard(
                     text = history.createdAt,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "删除历史记录",
+                    tint = MaterialTheme.colorScheme.error
                 )
             }
         }

@@ -19,6 +19,9 @@ class SolutionResponse(BaseModel):
     solutionVideoUrl: Optional[str] = None  # 可选，视频可能还在渲染
     videoTaskId: Optional[str] = None  # 视频渲染任务ID，用于查询状态
     videoStatus: str = "ready"  # ready, rendering, error
+    interactiveTaskId: Optional[str] = None  # 3D 交互 JSON 渲染任务ID，用于查询状态
+    interactiveStatus: str = "rendering"  # ready, rendering, error
+    interactiveJson: Optional[str] = None  # 3D 交互 JSON（用于直接渲染/历史复用）
 
 
 class VideoStatusResponse(BaseModel):
@@ -26,6 +29,15 @@ class VideoStatusResponse(BaseModel):
     taskId: str
     status: str  # rendering, ready, error
     videoUrl: Optional[str] = None
+    progress: int = 0  # 0-100
+    message: str = ""
+
+
+class InteractiveStatusResponse(BaseModel):
+    """3D 交互 JSON 状态查询响应"""
+    taskId: str
+    status: str  # rendering, ready, error
+    interactiveJson: Optional[str] = None  # JSON_GENERATOR 输出的原始 JSON 字符串
     progress: int = 0  # 0-100
     message: str = ""
 
@@ -97,4 +109,5 @@ class HistoryDetailResponse(BaseModel):
     solutionSteps: list[SolutionStep]
     solutionVideoUrl: str
     created_at: str
+    interactiveJson: Optional[str] = None
 

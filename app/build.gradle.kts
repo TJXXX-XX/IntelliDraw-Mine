@@ -17,6 +17,22 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 将后端 EXTERNAL_URL 注入到 BuildConfig，让你只需要改 server/.env 一处
+        val envFile = rootProject.file("server/.env")
+        val externalUrlFromEnv: String? = if (envFile.exists()) {
+            envFile.readLines()
+                .asSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("EXTERNAL_URL=") }
+                ?.substringAfter("EXTERNAL_URL=")
+                ?.trim()
+                ?.removeSurrounding("\"")
+        } else {
+            null
+        }
+        val apiBaseUrl = (externalUrlFromEnv ?: "http://172.20.10.3:8081").removeSuffix("/") + "/"
+        buildConfigField("String", "SERVER_BASE_URL", "\"$apiBaseUrl\"")
     }
 
     buildTypes {
@@ -34,6 +50,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

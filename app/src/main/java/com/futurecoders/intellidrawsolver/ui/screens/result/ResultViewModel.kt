@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.futurecoders.intellidrawsolver.data.model.SolutionResponse
 import com.futurecoders.intellidrawsolver.data.model.SolutionStep
 import com.futurecoders.intellidrawsolver.data.remote.RetrofitInstance
+import com.futurecoders.intellidrawsolver.data.local.InteractiveTaskManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -55,8 +56,15 @@ class ResultViewModel(
         viewModelScope.launch {
             uiState = ResultUiState.Loading
             try {
+                // 从历史记录进入：先清空旧缓存，避免误用其它题目的 interactiveJson
+                InteractiveTaskManager.clearAll()
+
                 val detail = RetrofitInstance.api.getHistoryDetail(historyId)
                 val normalizedVideoUrl = normalizeVideoUrl(detail.solutionVideoUrl)
+                if (!detail.interactiveJson.isNullOrBlank()) {
+                    InteractiveTaskManager.interactiveJson = detail.interactiveJson
+                }
+
                 val response = normalizeSolutionResponse(
                     SolutionResponse(
                         problemTitle = detail.problemTitle,
@@ -64,6 +72,9 @@ class ResultViewModel(
                         solutionVideoUrl = normalizedVideoUrl,
                         videoTaskId = null,
                         videoStatus = if (normalizedVideoUrl.isNullOrEmpty()) "error" else "ready",
+                        interactiveJson = detail.interactiveJson,
+                        interactiveTaskId = null,
+                        interactiveStatus = if (!detail.interactiveJson.isNullOrBlank()) "ready" else "rendering",
                     )
                 )
 
@@ -81,6 +92,9 @@ class ResultViewModel(
         viewModelScope.launch {
             uiState = ResultUiState.Loading
             try {
+                // 新的解题开始前清理旧的 3D 状态，避免主界面按钮复用到错误 JSON
+                InteractiveTaskManager.clearAll()
+
                 val context = getApplication<Application>().applicationContext
                 val inputStream = context.contentResolver.openInputStream(imageUri)
                 val imageBytes = inputStream?.readBytes()
@@ -106,6 +120,17 @@ class ResultViewModel(
                 )
 
                 uiState = ResultUiState.Success(normalizedResponse)
+
+                // 缓存最近一次的 3D 数据：优先 interactiveJson，其次才是 interactiveTaskId（轮询）
+                if (!normalizedResponse.interactiveJson.isNullOrBlank()) {
+                    InteractiveTaskManager.interactiveJson = normalizedResponse.interactiveJson
+                } else {
+                    normalizedResponse.interactiveTaskId?.let { taskId ->
+                        if (taskId.isNotBlank()) {
+                            InteractiveTaskManager.taskId = taskId
+                        }
+                    }
+                }
 
                 if (normalizedResponse.videoStatus == "rendering" && normalizedResponse.videoTaskId != null) {
                     pollVideoStatus(normalizedResponse.videoTaskId)
@@ -163,6 +188,8 @@ class ResultViewModel(
             videoState = VideoLoadState.Error("视频加载超时")
         }
     }
+
+    // 交互 JSON 按你的需求：不在 Result 页轮询，进入 InteractiveActivity 时只拉取一次。
 
     private fun updateVideoUrl(videoUrl: String) {
         val currentState = uiState

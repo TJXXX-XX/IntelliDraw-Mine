@@ -1,4 +1,4 @@
-﻿package com.futurecoders.intellidrawsolver.data.model
+package com.futurecoders.intellidrawsolver.data.model
 
 import com.google.gson.annotations.SerializedName
 
@@ -30,6 +30,9 @@ data class HistoryDetailResponse(
     val solutionSteps: List<SolutionStep>,
     @SerializedName("solutionVideoUrl")
     val solutionVideoUrl: String?,
+
+    @SerializedName("interactiveJson")
+    val interactiveJson: String?,
     @SerializedName("created_at")
     val createdAt: String
 )

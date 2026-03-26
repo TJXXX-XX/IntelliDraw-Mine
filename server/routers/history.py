@@ -45,6 +45,13 @@ def get_history_detail(history_id: int, db: Session = Depends(get_db), current_u
         raise HTTPException(status_code=404, detail="未找到该历史记录")
         
     q = history.question
+
+    interactive_json = getattr(q, "interactive_json", None)
+    if interactive_json:
+        prefix = interactive_json[:80].replace("\n", "\\n")
+        print(f"[HISTORY] history_id={history_id} interactiveJson_len={len(interactive_json)} prefix={prefix}")
+    else:
+        print(f"[HISTORY] history_id={history_id} interactiveJson is empty")
     
     # 解析存储在数据库中的 JSON 字符串回到列表对象
     steps = []
@@ -62,5 +69,49 @@ def get_history_detail(history_id: int, db: Session = Depends(get_db), current_u
         image_url=q.image_url,
         solutionSteps=steps,
         solutionVideoUrl=q.video_url or "",
+        interactiveJson=interactive_json,
         created_at=history.created_at.strftime("%Y-%m-%d %H:%M:%S")
     )
+
+
+@router.delete("/{history_id}")
+def delete_history(
+    history_id: int,
+    db: Session = Depends(get_db),
+    current_user: db_models.User = Depends(get_current_user),
+):
+    """
+    删除某条历史记录（同时尽可能删除对应的题目缓存）。
+
+    注意：
+    - 列表来自 `UserHistory`
+    - 缓存命中来自 `QuestionBank`
+    - 为避免你下次还命中同一题缓存，这里在确认没有其它历史引用该 question 后，会一起删除 `QuestionBank`。
+    """
+    history = (
+        db.query(db_models.UserHistory)
+        .filter(
+            db_models.UserHistory.id == history_id,
+            db_models.UserHistory.user_id == current_user.id,
+        )
+        .first()
+    )
+
+    if not history:
+        raise HTTPException(status_code=404, detail="未找到该历史记录")
+
+    question_id = history.question_id
+    question = history.question
+
+    # 先删历史，避免外键冲突
+    db.delete(history)
+    db.flush()
+
+    # 如果这个题目缓存没有被其它历史引用，也一并删除（可避免下次命中缓存）
+    if question_id is not None:
+        remaining = db.query(db_models.UserHistory).filter(db_models.UserHistory.question_id == question_id).count()
+        if remaining == 0 and question is not None:
+            db.delete(question)
+
+    db.commit()
+    return {"status": "ok", "deletedHistoryId": str(history_id)}

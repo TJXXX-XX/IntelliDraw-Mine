@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,10 +40,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -59,7 +63,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -82,6 +89,8 @@ import com.futurecoders.intellidrawsolver.ui.theme.TechBlue
 import com.futurecoders.intellidrawsolver.ui.theme.TechCyan
 import com.futurecoders.intellidrawsolver.ui.theme.TextDark
 import com.futurecoders.intellidrawsolver.ui.theme.TextGray
+import android.content.Intent
+import android.widget.Toast
 import kotlinx.coroutines.delay
 
 @Composable
@@ -100,7 +109,11 @@ fun ResultScreen(
     ) {
         when (uiState) {
             is ResultUiState.Loading -> LoadingView()
-            is ResultUiState.Success -> SuccessView(uiState.solution, videoState, onNavigateUp)
+            is ResultUiState.Success -> SuccessWithBottomTabs(
+                solution = uiState.solution,
+                videoState = videoState,
+                onNavigateUp = onNavigateUp,
+            )
             is ResultUiState.Error -> ErrorView(uiState.message, onNavigateUp)
         }
     }
@@ -108,7 +121,7 @@ fun ResultScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SuccessView(
+fun SuccessWithBottomTabs(
     solution: SolutionResponse,
     videoState: VideoLoadState,
     onNavigateUp: () -> Unit,
@@ -117,33 +130,23 @@ fun SuccessView(
     val aiTutorViewModel: com.futurecoders.intellidrawsolver.ui.screens.aitutor.AITutorViewModel =
         viewModel()
 
+    val context = LocalContext.current
+    val bottomBarHeight = 72.dp
+    // 动态测量“顶部区域”高度，避免 LazyColumn 滚动时盖住最上面的 TopBar/视频。
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val headerHeightDp = with(density) { headerHeightPx.toDp() }
+    val lazyTopPadding = if (headerHeightPx > 0) headerHeightDp + 12.dp else 300.dp
+
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            contentPadding = PaddingValues(top = 300.dp, bottom = 100.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item {
-                Text(
-                    text = "\u89e3\u9898\u6b65\u9aa4",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextDark,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-                )
-            }
-
-            itemsIndexed(solution.solutionSteps) { index, step ->
-                TimelineStepItem(
-                    step = step,
-                    isLast = index == solution.solutionSteps.lastIndex,
-                    onClick = {},
-                )
-            }
-        }
-
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .zIndex(1f)
+                .onGloballyPositioned { coordinates ->
+                    headerHeightPx = coordinates.size.height
+                },
         ) {
             TopAppBar(
                 title = {
@@ -174,20 +177,31 @@ fun SuccessView(
             )
         }
 
-        FloatingActionButton(
-            onClick = { showAITutorDialog = true },
+        LazyColumn(
+            contentPadding = PaddingValues(top = lazyTopPadding, bottom = bottomBarHeight + 24.dp),
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .shadow(8.dp, CircleShape),
-            containerColor = TechBlue,
+                .fillMaxSize()
+                .zIndex(0f),
         ) {
-            Icon(
-                imageVector = Icons.Filled.Chat,
-                contentDescription = "AI 助教",
-                tint = Color.White,
-            )
+            item {
+                Text(
+                    text = "解题步骤",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextDark,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                )
+            }
+
+            itemsIndexed(solution.solutionSteps) { index, step ->
+                TimelineStepItem(
+                    step = step,
+                    isLast = index == solution.solutionSteps.lastIndex,
+                    onClick = {},
+                )
+            }
         }
+
+
 
         if (showAITutorDialog) {
             com.futurecoders.intellidrawsolver.ui.screens.aitutor.AITutorBottomSheet(
@@ -195,14 +209,76 @@ fun SuccessView(
                 viewModel = aiTutorViewModel,
             )
         }
+
+        // 统一底部操作栏：问助教 + 3D交互
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding() // 确保适配安卓底栏高度
+                .height(72.dp),
+            tonalElevation = 8.dp,
+            shadowElevation = 16.dp,
+            color = Color.White,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 按钮 A：问助教
+                Button(
+                    onClick = { showAITutorDialog = true }, // 触发原有的助教弹窗逻辑
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFF1F5F9), // 浅灰色，作为次要功能
+                        contentColor = TechBlue
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("问助教", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+
+                // 按钮 B：3D 交互
+                Button(
+                    onClick = {
+                        val json = solution.interactiveJson?.takeIf { it.isNotBlank() }
+                        val taskId = solution.interactiveTaskId?.takeIf { it.isNotBlank() }
+                        if (json.isNullOrBlank() && taskId.isNullOrBlank()) {
+                            Toast.makeText(context, "3D数据正在生成中，请稍后...", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val intent = Intent(context, com.futurecoders.intellidrawsolver.InteractiveActivity::class.java)
+                        intent.putExtra("interactiveJson", json)
+                        intent.putExtra("interactiveTaskId", taskId)
+                        context.startActivity(intent)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TechBlue, // 鲜艳蓝色，作为核心卖点
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Filled.OpenInFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("3D交互", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
+
 
 @Preview
 @Composable
 fun ResultPreview() {
     IntelliDrawSolverTheme {
-        SuccessView(
+        SuccessWithBottomTabs(
             solution = SolutionResponse(
                 problemTitle = "\u793a\u4f8b\u51e0\u4f55\u9898",
                 solutionVideoUrl = "",
