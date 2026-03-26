@@ -10,7 +10,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
-import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
@@ -96,9 +95,13 @@ class InteractiveActivity : AppCompatActivity() {
             }
         }
 
-        // 隐藏拍照/选图入口：直接基于解题步骤里产出的 JSON 渲染交互组件
-        findViewById<Button>(R.id.btnUpload).visibility = View.GONE
-        findViewById<Button>(R.id.btnCamera).visibility = View.GONE
+        // 底部导航按钮：解题步骤 / 实时交互
+        findViewById<Button>(R.id.btnUpload).setOnClickListener {
+            finish()
+        }
+        findViewById<Button>(R.id.btnCamera).setOnClickListener {
+            // 当前页就是实时交互，不需要额外动作
+        }
 
         if (!interactiveJson.isNullOrBlank()) {
             renderFromRawJson(interactiveJson)
