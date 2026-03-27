@@ -108,7 +108,7 @@ fun ResultScreen(
             .background(bgBrush),
     ) {
         when (uiState) {
-            is ResultUiState.Loading -> LoadingView()
+            is ResultUiState.Loading -> LoadingView(message = uiState.message)
             is ResultUiState.Success -> SuccessWithBottomTabs(
                 solution = uiState.solution,
                 videoState = videoState,
@@ -244,29 +244,34 @@ fun SuccessWithBottomTabs(
                 }
 
                 // 按钮 B：3D 交互
+                // 明确判断：只有当 JSON 不为空，且状态为 ready 时，才视为真正的“原子性”完成
+                val is3DReady = solution.interactiveStatus == "ready" && !solution.interactiveJson.isNullOrBlank()
+
                 Button(
                     onClick = {
-                        val json = solution.interactiveJson?.takeIf { it.isNotBlank() }
-                        val taskId = solution.interactiveTaskId?.takeIf { it.isNotBlank() }
-                        if (json.isNullOrBlank() && taskId.isNullOrBlank()) {
-                            Toast.makeText(context, "3D数据正在生成中，请稍后...", Toast.LENGTH_SHORT).show()
+                        if (!is3DReady) {
+                            // 拦截点击，给用户明确提示
+                            Toast.makeText(context, "3D模型正在拼命渲染中，请稍等片刻...", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
+                        
+                        // 既然已经 Ready，必定有完整 JSON，直接带过去，不需要 taskId 了
                         val intent = Intent(context, com.futurecoders.intellidrawsolver.InteractiveActivity::class.java)
-                        intent.putExtra("interactiveJson", json)
-                        intent.putExtra("interactiveTaskId", taskId)
+                        intent.putExtra("interactiveJson", solution.interactiveJson)
                         context.startActivity(intent)
                     },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = TechBlue, // 鲜艳蓝色，作为核心卖点
+                        // 没准备好就显示灰色（Color.LightGray），准备好了显示主题蓝（TechBlue）
+                        containerColor = if (is3DReady) TechBlue else Color.LightGray,
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Filled.OpenInFull, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("3D交互", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    // 动态修改按钮文案
+                    Text(if (is3DReady) "3D交互" else "3D生成中", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -527,26 +532,9 @@ private fun formatStepContent(raw: String): FormattedStepContent {
     return FormattedStepContent(title = title, body = body.ifBlank { firstLine })
 }
 
-@OptIn(ExperimentalAnimationApi::class)
 @Composable
-fun LoadingView() {
-    val loadingSteps = listOf(
-        "\u6b63\u5728\u8bc6\u522b\u9898\u76ee...",
-        "\u6b63\u5728\u8c03\u7528 AI \u89e3\u9898...",
-        "\u6b63\u5728\u6574\u7406\u6b65\u9aa4...",
-        "\u6b63\u5728\u751f\u6210\u8bb2\u89e3...",
-        "\u6b63\u5728\u751f\u6210\u89c6\u9891...",
-    )
-
-    var currentStep by remember { mutableIntStateOf(0) }
+fun LoadingView(message: String) {
     var elapsedSeconds by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(3000)
-            currentStep = (currentStep + 1).coerceAtMost(loadingSteps.lastIndex)
-        }
-    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -594,16 +582,12 @@ fun LoadingView() {
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            AnimatedContent(
-                targetState = currentStep,
-                label = "step",
-            ) { step ->
-                Text(
-                    text = loadingSteps[step],
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TechCyan,
-                )
-            }
+            // 【关键】：直接展示后端传来的节点进度！
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = TechCyan,
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 

@@ -50,6 +50,8 @@ class ManimService:
 
     async def _run_manim(self, script_path: str, scene_name: str, video_id: str) -> Optional[str]:
         try:
+            import asyncio
+            
             cmd = [
                 "manim",
                 "-ql",
@@ -61,15 +63,23 @@ class ManimService:
                 scene_name,
             ]
 
-            process = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300,
+            # 使用asyncio.create_subprocess_exec并显式指定编码处理
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                # 核心：确保输出流不会因为编码问题挂掉
+                limit=1024 * 1024
             )
 
+            stdout, stderr = await process.communicate()
+            
+            # 使用utf-8解码并替换非法字符
+            output_log = stdout.decode('utf-8', errors='replace')
+            error_log = stderr.decode('utf-8', errors='replace')
+
             if process.returncode != 0:
-                print(f"Manim执行错误: {process.stderr}")
+                print(f"Manim执行错误: {error_log}")
                 return None
 
             media_dir = os.path.join(os.path.dirname(script_path), "media", "videos")
@@ -85,7 +95,7 @@ class ManimService:
                         return os.path.join(root, file_name)
 
             return None
-        except subprocess.TimeoutExpired:
+        except asyncio.TimeoutError:
             print("Manim执行超时")
             return None
         except Exception as exc:

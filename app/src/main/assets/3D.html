@@ -3,8 +3,8 @@
 <head>
     <meta charset="utf-8">
     <title>3D 数学引擎 - 黄金视角版</title>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="./js/three.js"></script>
+    <script src="./js/OrbitControls.js"></script>
     <style>
         body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; }
         #container { width: 100vw; height: 100vh; display: block; }
@@ -159,19 +159,25 @@
     }
 
     window.renderModel = function(jsonData) {
-        // 调用 Android 原生弹窗
         if(window.AndroidNative) window.AndroidNative.showToast("开始解析3D数据...");
         try {
             while(scene.children.length > 0) {
                 const child = scene.children[0];
-                if(child.geometry) child.geometry.dispose();
+                if(child && child.geometry) child.geometry.dispose();
                 scene.remove(child);
             }
             scene.add(new THREE.AmbientLight(0xffffff, 0.8));
             const config = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
-            document.getElementById('solution-text').textContent = config.solution || "";
-            document.getElementById('solution-panel').style.display = config.solution ? 'block' : 'none';
-            const data = config.model.data;
+            
+            // 安全获取文本 (移除 ?.)
+            const solution = config.solution || "";
+            const solText = document.getElementById('solution-text');
+            if (solText) solText.textContent = solution;
+            const solPanel = document.getElementById('solution-panel');
+            if (solPanel) solPanel.style.display = solution ? 'block' : 'none';
+            
+            // 安全获取model数据 (移除 ?.)
+            const data = (config.model && config.model.data) ? config.model.data : {};
             
             if(window.AndroidNative) window.AndroidNative.showToast("解析成功，准备绘制3D图形");
 
@@ -181,32 +187,52 @@
             const pointsMap = {};
             if (data.points) {
                 data.points.forEach(pt => {
-                    const pos = mapCoords(pt.coord);
+                    const coord = pt.coord || [0, 0, 0];
+                    const pos = mapCoords(coord);
                     pointsMap[pt.name] = pos;
                     
-                    // 【核心修复】：字符串转数字
                     let ptColor = pt.color || 0xff4444;
-                    if (typeof ptColor === 'string') ptColor = parseInt(ptColor, 16);
+                    if (typeof ptColor === 'string') {
+                        if (ptColor.startsWith('0x')) {
+                            ptColor = parseInt(ptColor, 16);
+                        } else if (ptColor.startsWith('#')) {
+                            ptColor = parseInt(ptColor.replace('#', '0x'), 16);
+                        } else {
+                            ptColor = parseInt(ptColor, 16) || 0xff4444;
+                        }
+                    }
                     
                     const dot = new THREE.Mesh(new THREE.SphereGeometry(0.18), new THREE.MeshBasicMaterial({color: ptColor}));
                     dot.position.copy(pos); scene.add(dot);
-                    const label = createLabel(pt.name, pt.coord[0], pt.coord[1], pt.coord[2]);
+                    const label = createLabel(pt.name, coord[0], coord[1], coord[2]);
                     label.position.copy(pos).add(new THREE.Vector3(0.4, 0.4, 0.4)); scene.add(label);
                 });
             }
 
             if (data.lines) {
                 data.lines.forEach(l => {
-                    const p1 = pointsMap[l.from], p2 = pointsMap[l.to];
+                    const fromName = l.from || '';
+                    const toName = l.to || '';
+                    const p1 = pointsMap[fromName], p2 = pointsMap[toName];
                     if (p1 && p2) {
-                        // 【核心修复】：字符串转数字
                         let lineColor = l.color || 0x2196F3;
-                        if (typeof lineColor === 'string') lineColor = parseInt(lineColor, 16);
+                        if (typeof lineColor === 'string') {
+                            if (lineColor.startsWith('0x')) {
+                                lineColor = parseInt(lineColor, 16);
+                            } else if (lineColor.startsWith('#')) {
+                                lineColor = parseInt(lineColor.replace('#', '0x'), 16);
+                            } else {
+                                lineColor = parseInt(lineColor, 16) || 0x2196F3;
+                            }
+                        }
                         
                         const geom = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-                        const mat = l.style === 'dashed' ? new THREE.LineDashedMaterial({color: 0x999999, dashSize: 0.3, gapSize: 0.2}) : new THREE.LineBasicMaterial({color: lineColor, linewidth: 3});
+                        const style = l.style || '';
+                        const mat = style === 'dashed' ? 
+                            new THREE.LineDashedMaterial({color: 0x999999, dashSize: 0.3, gapSize: 0.2}) : 
+                            new THREE.LineBasicMaterial({color: lineColor, linewidth: 3});
                         const line = new THREE.Line(geom, mat);
-                        if(l.style === 'dashed') line.computeLineDistances();
+                        if(style === 'dashed') line.computeLineDistances();
                         scene.add(line);
                     }
                 });
@@ -215,11 +241,30 @@
             if (data.bodies) {
                 data.bodies.forEach(body => {
                     let geom;
-                    if (body.type === 'box') geom = new THREE.BoxGeometry(body.size[0], body.size[2], body.size[1]);
-                    if (body.type === 'sphere') geom = new THREE.SphereGeometry(body.radius, 32, 32);
-                    if (body.type === 'cylinder') geom = new THREE.CylinderGeometry(body.topRadius, body.bottomRadius, body.height, 32);
+                    if (body.type === 'box') {
+                        // 移除 ?. 安全取值
+                        const w = (body.size && body.size.length > 0) ? body.size[0] : (body.width || 1);
+                        const h = (body.size && body.size.length > 2) ? body.size[2] : (body.height || 1);
+                        const d = (body.size && body.size.length > 1) ? body.size[1] : (body.depth || 1);
+                        geom = new THREE.BoxGeometry(w, h, d);
+                    }
+                    if (body.type === 'sphere') {
+                        const radius = body.radius || 1;
+                        geom = new THREE.SphereGeometry(radius, 32, 32);
+                    }
+                    if (body.type === 'cylinder' || body.type === 'cone') {
+                        const topRadius = body.type === 'cone' ? 0 : (body.topRadius || 0);
+                        const bottomRadius = body.bottomRadius || body.radius || 1;
+                        const height = body.height || 1;
+                        geom = new THREE.CylinderGeometry(topRadius, bottomRadius, height, 32);
+                    }
                     if (geom) {
-                        const mesh = new THREE.Mesh(geom, new THREE.MeshPhongMaterial({color: body.color || 0x2196F3, transparent: true, opacity: body.opacity || 0.2, side: THREE.DoubleSide}));
+                        const mesh = new THREE.Mesh(geom, new THREE.MeshPhongMaterial({
+                            color: body.color || 0x2196F3, 
+                            transparent: true, 
+                            opacity: body.opacity || 0.2, 
+                            side: THREE.DoubleSide
+                        }));
                         const pos = mapCoords(body.pos || [0,0,0]);
                         mesh.position.copy(pos); scene.add(mesh);
                         const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({color: 0x000000, opacity: 0.4}));

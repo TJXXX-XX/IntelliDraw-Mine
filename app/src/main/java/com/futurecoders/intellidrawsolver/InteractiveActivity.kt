@@ -103,60 +103,9 @@ class InteractiveActivity : AppCompatActivity() {
         if (!interactiveJson.isNullOrBlank()) {
             renderFromRawJson(interactiveJson)
         } else {
-            renderInteractiveFromTaskId(interactiveTaskId!!)
-        }
-    }
-
-    private fun renderInteractiveFromTaskId(interactiveTaskId: String) {
-        lifecycleScope.launch {
-            try {
-                Toast.makeText(this@InteractiveActivity, "正在加载 3D 交互组件...", Toast.LENGTH_LONG).show()
-
-                var rendered = false
-                var retryCount = 0
-                val maxRetries = 60 // 最多等待约 120s
-
-                while (!rendered && retryCount < maxRetries) {
-                    val status = RetrofitInstance.api.getInteractiveStatus(interactiveTaskId)
-                    when (status.status) {
-                        "ready" -> {
-                            val json = status.interactiveJson
-                            if (!json.isNullOrBlank()) {
-                                renderFromRawJson(json)
-                                rendered = true
-                            } else {
-                                Toast.makeText(this@InteractiveActivity, "3D 交互 JSON 为空", Toast.LENGTH_LONG).show()
-                            }
-                        }
-
-                        "error" -> {
-                            Toast.makeText(
-                                this@InteractiveActivity,
-                                "3D 交互生成失败: ${status.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            rendered = true
-                        }
-
-                        else -> {
-                            // rendering: 等待生成完成再渲染（不会再次触发 Dify，只是等结果就绪）
-                            delay(2000)
-                            retryCount++
-                        }
-                    }
-                }
-
-                if (!rendered) {
-                    Toast.makeText(this@InteractiveActivity, "3D 交互生成超时，请稍后重试", Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(
-                    this@InteractiveActivity,
-                    "加载 3D 交互失败: ${e.message}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            // 兜底防御：理论上被 ResultScreen 拦截后不会走到这里
+            Toast.makeText(this, "数据异常，未获取到完整 3D 数据", Toast.LENGTH_SHORT).show()
+            finish()
         }
     }
 
@@ -189,7 +138,12 @@ class InteractiveActivity : AppCompatActivity() {
      */
     private fun renderFromRawJson(llmJsonOutput: String) {
         try {
-            val innerJson = JSONObject(llmJsonOutput)
+            // 增加trim()处理，去除首尾空白字符
+            val trimmedJson = llmJsonOutput.trim()
+            Log.d("3D_DEBUG", "尝试解析 JSON，原始长度: ${llmJsonOutput.length}, trim后长度: ${trimmedJson.length}")
+            // 打印完整的解析字符串
+            Log.d("3D_DEBUG", "完整 JSON 内容: $trimmedJson")
+            val innerJson = JSONObject(trimmedJson)
             val modelType = innerJson.getJSONObject("model").getString("type")
             val targetHtml = if (modelType == "2D_FUNCTION") "2D.html" else "3D.html"
 
@@ -222,8 +176,9 @@ class InteractiveActivity : AppCompatActivity() {
                                 clearInterval(checkExist);
                             }
                         }
-                        if (retryCount > 50) {
-                            alert("错误：引擎加载超时");
+                        // 放宽超时判定，从 50(5秒) 增加到 150(15秒)
+                        if (retryCount > 150) {
+                            alert("错误：引擎加载超时，请检查网络环境或重新进入");
                             clearInterval(checkExist);
                         }
                     }, 100);
@@ -238,7 +193,9 @@ class InteractiveActivity : AppCompatActivity() {
             Toast.makeText(this, "正在调用 $modelType 引擎...", Toast.LENGTH_SHORT).show()
 
         } catch (e: Exception) {
-            Toast.makeText(this, "JSON 解析出错: ${e.message}", Toast.LENGTH_LONG).show()
+            Log.e("3D_DEBUG", "JSON 语法错误内容: $llmJsonOutput") // 这一行能让你直接看到哪个字符坏了
+            Log.e("3D_DEBUG", "JSON 解析错误: ${e.message}")
+            Toast.makeText(this, "JSON 语法错误，请重试", Toast.LENGTH_LONG).show()
         }
     }
 }

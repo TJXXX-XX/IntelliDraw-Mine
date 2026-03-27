@@ -27,7 +27,7 @@ class ResultViewModel(
     private val savedStateHandle: SavedStateHandle,
 ) : AndroidViewModel(application) {
 
-    var uiState by mutableStateOf<ResultUiState>(ResultUiState.Loading)
+    var uiState by mutableStateOf<ResultUiState>(ResultUiState.Loading("正在启动 AI 引擎..."))
         private set
 
     var videoState by mutableStateOf<VideoLoadState>(VideoLoadState.Idle)
@@ -54,7 +54,7 @@ class ResultViewModel(
 
     private fun loadHistoryDetail(historyId: Int) {
         viewModelScope.launch {
-            uiState = ResultUiState.Loading
+            uiState = ResultUiState.Loading("正在加载历史记录...")
             try {
                 // 从历史记录进入：先清空旧缓存，避免误用其它题目的 interactiveJson
                 InteractiveTaskManager.clearAll()
@@ -90,7 +90,7 @@ class ResultViewModel(
 
     private fun solveProblem(imageUri: Uri) {
         viewModelScope.launch {
-            uiState = ResultUiState.Loading
+            uiState = ResultUiState.Loading("正在上传题目...")
             try {
                 // 新的解题开始前清理旧的 3D 状态，避免主界面按钮复用到错误 JSON
                 InteractiveTaskManager.clearAll()
@@ -119,7 +119,15 @@ class ResultViewModel(
                     response.copy(solutionVideoUrl = normalizeVideoUrl(response.solutionVideoUrl))
                 )
 
-                uiState = ResultUiState.Success(normalizedResponse)
+                // ====== 核心修改区 1：强制保持 Loading 直到拿到步骤 ======
+                if (normalizedResponse.solutionSteps.isEmpty()) {
+                    val statusMsg = normalizedResponse.problemTitle.takeIf { it.isNotBlank() && it != "AI 正在思考..." } 
+                        ?: "题目上传成功，正在排队处理..."
+                    uiState = ResultUiState.Loading(statusMsg)
+                } else {
+                    uiState = ResultUiState.Success(normalizedResponse)
+                }
+                // =======================================================
 
                 // 缓存最近一次的 3D 数据：优先 interactiveJson，其次才是 interactiveTaskId（轮询）
                 if (!normalizedResponse.interactiveJson.isNullOrBlank()) {
@@ -148,17 +156,49 @@ class ResultViewModel(
 
         viewModelScope.launch {
             var retryCount = 0
-            val maxRetries = 60
+            // 极大增加重试次数，确保至少能等 3~5 分钟
+            val maxRetries = 300  
 
             while (retryCount < maxRetries) {
                 try {
-                    delay(2000)
-                    val status = RetrofitInstance.api.getVideoStatus(taskId)
-                    Log.d("ResultViewModel", "视频状态=${status.status}, 进度=${status.progress}%")
-
-                    when (status.status) {
+                    // 动态退避策略：
+                    // 如果还没拿到解题步骤，说明 Dify 还在推流，轮询快一点（800ms）
+                    // 如果已经拿到了解题步骤（进入了 Success 页面），说明目前纯在等后台的视频渲染，轮询慢一点（3秒），减轻服务器压力并延长总等待时间
+                    val currentDelay = if (uiState is ResultUiState.Loading) 800L else 3000L
+                    delay(currentDelay)
+                    
+                    val response = RetrofitInstance.api.getVideoStatus(taskId)
+                    Log.d("ResultViewModel", "轮询结果: 视频状态=${response.videoStatus}, 步骤数量=${response.solutionSteps.size}")
+                    
+                    // 1. 更新 UI 上的步骤列表 (流式感来源)
+                    if (response.solutionSteps.isNotEmpty()) {
+                        val currentState = uiState
+                        if (currentState is ResultUiState.Loading) {
+                            // 【修复关键】：如果之前是 Loading，说明这是第一次拿到步骤，立马切入真正的答题界面！
+                            uiState = ResultUiState.Success(normalizeSolutionResponse(response))
+                        } else {
+                            // 如果已经是 Success，就静默更新步骤内容
+                            updateSolutionSteps(response)
+                        }
+                    } else {
+                        // 如果步骤还是空的，说明后端还在走节点，把后端的 message（存在 problemTitle 里）拿出来展示
+                        if (uiState is ResultUiState.Loading) {
+                            uiState = ResultUiState.Loading(response.problemTitle)
+                        }
+                    }
+                    
+                    // 2. 更新标题
+                    updateProblemTitle(response.problemTitle)
+                    
+                    // 3. 检查 3D 组件是否就绪
+                    if (response.interactiveStatus == "ready" && !response.interactiveJson.isNullOrBlank()) {
+                        InteractiveTaskManager.interactiveJson = response.interactiveJson
+                    }
+                    
+                    // 4. 检查视频是否完成
+                    when (response.videoStatus) {
                         "ready" -> {
-                            val normalizedVideoUrl = normalizeVideoUrl(status.videoUrl)
+                            val normalizedVideoUrl = normalizeVideoUrl(response.solutionVideoUrl)
                             if (normalizedVideoUrl != null) {
                                 videoState = VideoLoadState.Ready(normalizedVideoUrl)
                                 updateVideoUrl(normalizedVideoUrl)
@@ -169,23 +209,42 @@ class ResultViewModel(
                         }
 
                         "error" -> {
-                            videoState = VideoLoadState.Error(status.message)
+                            videoState = VideoLoadState.Error("视频加载失败")
                             return@launch
                         }
 
                         "rendering" -> {
-                            videoState = VideoLoadState.Loading(status.progress)
+                            // 保持视频加载状态，如果是 3 秒一跳，用户至少可以等 15 分钟不超时
+                            videoState = VideoLoadState.Loading(50)  
                         }
                     }
 
                     retryCount++
                 } catch (e: Exception) {
-                    Log.e("ResultViewModel", "查询视频状态失败: ${e.message}", e)
+                    Log.e("ResultViewModel", "轮询失败: ${e.message}", e)
+                    // 出错时慢一点重试
+                    delay(2000)
                     retryCount++
                 }
             }
 
-            videoState = VideoLoadState.Error("视频加载超时")
+            videoState = VideoLoadState.Error("视频加载超时，请稍后刷新重试")
+        }
+    }
+    
+    private fun updateSolutionSteps(response: SolutionResponse) {
+        val currentState = uiState
+        if (currentState is ResultUiState.Success) {
+            val normalizedResponse = normalizeSolutionResponse(response)
+            uiState = ResultUiState.Success(normalizedResponse)
+        }
+    }
+    
+    private fun updateProblemTitle(title: String) {
+        val currentState = uiState
+        if (currentState is ResultUiState.Success) {
+            val updatedSolution = currentState.solution.copy(problemTitle = title)
+            uiState = ResultUiState.Success(updatedSolution)
         }
     }
 
@@ -370,7 +429,8 @@ class ResultViewModel(
 }
 
 sealed interface ResultUiState {
-    object Loading : ResultUiState
+    // 增加 message 字段
+    data class Loading(val message: String = "正在启动 AI 引擎...") : ResultUiState
     data class Success(val solution: SolutionResponse) : ResultUiState
     data class Error(val message: String) : ResultUiState
 }

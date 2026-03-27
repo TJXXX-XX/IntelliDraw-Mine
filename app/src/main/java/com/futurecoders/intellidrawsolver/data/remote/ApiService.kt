@@ -45,15 +45,15 @@ interface ApiService {
     ): SolutionResponse
     
     /**
-     * 查询视频渲染状态
+     * 查询视频渲染状态和解题步骤
      *
-     * @param taskId 视频渲染任务ID
-     * @return 视频状态响应
+     * @param taskId 任务ID
+     * @return 完整的解题响应，包含实时更新的步骤和视频状态
      */
     @GET("/api/video/status/{taskId}")
     suspend fun getVideoStatus(
         @Path("taskId") taskId: String
-    ): VideoStatusResponse
+    ): SolutionResponse
 
     @GET("/api/history/")
     suspend fun getUserHistory(): List<HistoryResponse>
