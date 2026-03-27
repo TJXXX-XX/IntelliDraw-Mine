@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -196,7 +197,11 @@ fun SuccessWithBottomTabs(
                 TimelineStepItem(
                     step = step,
                     isLast = index == solution.solutionSteps.lastIndex,
-                    onClick = {},
+                    onLongPress = {
+                        // 长按时打开AI助教并传入步骤内容
+                        aiTutorViewModel.setInitialQuestion("请帮我详细解释这个步骤：\n\n${step.stepText}")
+                        showAITutorDialog = true
+                    }
                 )
             }
         }
@@ -387,14 +392,29 @@ fun VideoErrorPlaceholder(message: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onClick: () -> Unit) {
+fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onLongPress: () -> Unit) {
     val formattedStep = remember(step.stepText) { formatStepContent(step.stepText) }
+    val context = LocalContext.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = { /* 普通点击不做任何事 */ },
+                onLongClick = {
+                    // 长按时复制到剪贴板
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val clip = android.content.ClipData.newPlainText("解题步骤", step.stepText)
+                    clipboard.setPrimaryClip(clip)
+                    
+                    // 显示提示
+                    Toast.makeText(context, "已复制步骤内容，正在打开AI助教", Toast.LENGTH_SHORT).show()
+                    
+                    // 触发回调打开AI助教
+                    onLongPress()
+                }
+            ),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
@@ -449,25 +469,7 @@ fun TimelineStepItem(step: SolutionStep, isLast: Boolean, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (step.videoTimestamp > 0) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayCircle,
-                            contentDescription = null,
-                            tint = TechBlue,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "\u53ef\u8df3\u8f6c\u5230\u89c6\u9891\u8bb2\u89e3\u7247\u6bb5",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TechBlue,
-                        )
-                    }
-                }
+                // 移除了视频跳转提示，改为长按复制并问AI助教
             }
         }
     }
