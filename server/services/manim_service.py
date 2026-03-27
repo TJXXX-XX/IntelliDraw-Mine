@@ -51,8 +51,11 @@ class ManimService:
     async def _run_manim(self, script_path: str, scene_name: str, video_id: str) -> Optional[str]:
         try:
             import asyncio
+            import sys
             
             cmd = [
+                sys.executable,
+                "-m",
                 "manim",
                 "-ql",
                 "--format",

@@ -89,6 +89,32 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
+    import sys
+
+    # 打印服务端地址信息
+    print("\n" + "="*50)
+    print(f"\n🚀 IntelliDrawSolver 后端服务已启动!\n")
+    print(f"手机端配置地址请填入或扫描: {EXTERNAL_URL}\n")
+    print("="*50 + "\n")
+
+    if "--qr" in sys.argv:
+        try:
+            import qrcode
+            qr = qrcode.QRCode(
+                version=1,
+                error_correction=qrcode.constants.ERROR_CORRECT_L,
+                box_size=1,
+                border=2,
+            )
+            qr.add_data(EXTERNAL_URL)
+            qr.make(fit=True)
+            qr.print_ascii(invert=True)  # invert=True 适合深色终端背景
+            print("\n=================扫描上面的二维码=================\n")
+        except ImportError:
+            print("qrcode 库未安装，略过二维码生成。如果需要生成二维码，可运行: pip install qrcode[pil]")
+    else:
+        print("提示: 若需在终端生成二维码供手机扫描，请在启动时加上 --qr 参数。\n")
+
     print(f"Start server: http://{SERVER_HOST}:{SERVER_PORT}")
     print(f"API docs: http://localhost:{SERVER_PORT}/docs")
     uvicorn.run(

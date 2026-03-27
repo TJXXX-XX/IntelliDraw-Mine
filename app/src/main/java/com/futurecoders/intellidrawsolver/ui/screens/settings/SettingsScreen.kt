@@ -18,6 +18,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.futurecoders.intellidrawsolver.data.local.TokenManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.futurecoders.intellidrawsolver.ui.components.ServerConfigDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -25,6 +30,12 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onLogout: () -> Unit
 ) {
+    var showConfigDialog by remember { mutableStateOf(false) }
+
+    if (showConfigDialog) {
+        ServerConfigDialog(onDismiss = { showConfigDialog = false })
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -50,7 +61,6 @@ fun SettingsScreen(
         ) {
             Spacer(modifier = Modifier.height(32.dp))
 
-            // 用户头像占位区
             Box(
                 modifier = Modifier
                     .size(100.dp)
@@ -75,16 +85,16 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(48.dp))
 
-            // 设置选项列表 (占位)
             SettingsItemCard(title = "个人资料")
             Spacer(modifier = Modifier.height(12.dp))
             SettingsItemCard(title = "通用设置")
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsItemCard(title = "配置测试服务器IP", onClick = { showConfigDialog = true })
             Spacer(modifier = Modifier.height(12.dp))
             SettingsItemCard(title = "关于软件")
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 退出登录按钮
             Button(
                 onClick = {
                     TokenManager.clearToken()
@@ -107,11 +117,11 @@ fun SettingsScreen(
 }
 
 @Composable
-fun SettingsItemCard(title: String) {
+fun SettingsItemCard(title: String, onClick: () -> Unit = {}) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { /* TODO */ },
+            .clickable { onClick() },
         colors = CardDefaults.cardColors(containerColor = Color.White),
         shape = RoundedCornerShape(12.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)

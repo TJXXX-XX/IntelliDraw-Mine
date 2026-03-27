@@ -4,6 +4,7 @@ import com.futurecoders.intellidrawsolver.BuildConfig
 import com.futurecoders.intellidrawsolver.data.local.TokenManager
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -15,6 +16,22 @@ object RetrofitInstance {
     private val BASE_URL: String = BuildConfig.SERVER_BASE_URL
 
     val baseHttpUrl: HttpUrl = BASE_URL.toHttpUrl()
+
+    private val dynamicBaseUrlInterceptor = Interceptor { chain ->
+        var request = chain.request()
+        val customUrl = TokenManager.serverUrl.toHttpUrlOrNull()
+        if (customUrl != null) {
+            val newUrl = request.url.newBuilder()
+                .scheme(customUrl.scheme)
+                .host(customUrl.host)
+                .port(customUrl.port)
+                .build()
+            request = request.newBuilder()
+                .url(newUrl)
+                .build()
+        }
+        chain.proceed(request)
+    }
 
     private val authInterceptor = Interceptor { chain ->
         val requestBuilder = chain.request().newBuilder()
@@ -29,6 +46,7 @@ object RetrofitInstance {
 
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
+            .addInterceptor(dynamicBaseUrlInterceptor)
             .addInterceptor(authInterceptor)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)

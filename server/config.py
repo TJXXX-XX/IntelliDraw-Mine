@@ -2,6 +2,7 @@
 Configuration for the IntelliDrawSolver backend.
 """
 import os
+import socket
 
 from dotenv import load_dotenv
 
@@ -18,6 +19,18 @@ BAIDU_OCR_SECRET_KEY = os.getenv("BAIDU_OCR_SECRET_KEY", "U1FvMVutC6TFrz4JZp74bm
 SERVER_HOST = os.getenv("SERVER_HOST", "0.0.0.0")
 SERVER_PORT = int(os.getenv("SERVER_PORT", "8081"))
 
+# 自动获取本机局域网 IPv4 地址
+def get_local_ip():
+    try:
+        # 使用 UDP socket 连接外网地址来获取本机在路由表中的真实局域网 IP
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 VIDEO_OUTPUT_DIR = os.path.join(STATIC_DIR, "videos")
@@ -28,7 +41,10 @@ os.makedirs(VIDEO_OUTPUT_DIR, exist_ok=True)
 os.makedirs(IMAGE_OUTPUT_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
-EXTERNAL_URL = os.getenv("EXTERNAL_URL", f"http://192.168.95.11:{SERVER_PORT}")
+# 外部访问地址（用于生成视频URL，配成本机局域网IP）
+# 优先使用自动获取的 IP
+_local_ip = get_local_ip()
+EXTERNAL_URL = f"http://{_local_ip}:{SERVER_PORT}"
 
 
 def normalize_base_url(url: str) -> str:

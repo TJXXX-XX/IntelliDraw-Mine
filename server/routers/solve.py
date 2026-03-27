@@ -492,12 +492,6 @@ async def solve_problem(
     except Exception as exc:
         print(f"Solve route failed: {exc}")
         return _get_mock_response(public_base_url)
-    finally:
-        if "image_path" in locals() and os.path.exists(image_path):
-            try:
-                os.remove(image_path)
-            except OSError:
-                pass
 
 
 async def _render_video_background(
