@@ -49,7 +49,6 @@ class DifyStep(BaseModel):
 
 
 class DifyResult(BaseModel):
-    title: Optional[str] = None
     """Dify工作流返回的完整结果"""
     analysis: str
     steps: List[DifyStep]

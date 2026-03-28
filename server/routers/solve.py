@@ -361,9 +361,9 @@ async def solve_problem(
                                     video_tasks[task_id]["steps"] = current_steps
                                     
                                     # 替换为真实的题目标题
-                                    real_title = getattr(final_dify_result, "title", None) or _extract_title(final_dify_result.analysis)
+                                    real_title = _extract_title(final_dify_result.analysis)
                                     video_tasks[task_id]["problemTitle"] = real_title
-                                    print(f"[Stream] 解题步骤生成完成，准备写入数据库...")
+                                    print(f"[Stream] 解题步骤生成完成，标题已生成: {real_title}")
                                     
                                     # 核心：拿到步骤瞬间立刻落库，不要等视频！
                                     if question_id is None:
