@@ -196,14 +196,19 @@
                 const sym = data.symmetry || "none"; // none, x, y, origin
 
                 const drawBranch = (sx, sy) => {
-                    let pts = [];
-                    for (let x = range[0]; x <= range[1]; x += 0.05) {
-                        const y = mathExp.evaluate({x: x * sx}) * sy;
-                        if (isFinite(y) && !isNaN(y) && Math.abs(y) < span * 2) {
-                            pts.push(new THREE.Vector3(x, y, 0.02));
+                    let pts =[];
+                    for (let x = range[0]; x <= range[1] + 0.02; x += 0.02) {
+                        let curX = Math.min(x, range[1]);
+
+                        let rawY = mathExp.evaluate({x: curX * sx});
+                        let y = (rawY && rawY.isComplex) ? rawY.re : rawY;
+                        y *= sy;
+
+                        if (isFinite(y) && !isNaN(y) && Math.abs(y) < span * 10) {
+                            pts.push(new THREE.Vector3(curX, y, 0.02));
                         } else if (pts.length > 1) {
                             scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
-                            pts = [];
+                            pts =[];
                         }
                     }
                     if (pts.length > 1) scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
@@ -212,6 +217,7 @@
                 drawBranch(1, 1); // 基础支
                 if (sym === "x" || sym === "origin") drawBranch(1, -1);
                 if (sym === "y" || sym === "origin") drawBranch(-1, 1);
+                if (sym === "origin") drawBranch(-1, -1);
             }
 
             if (data.points) data.points.forEach(pt => {
