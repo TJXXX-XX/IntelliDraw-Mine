@@ -34,13 +34,17 @@ object RetrofitInstance {
     }
 
     private val authInterceptor = Interceptor { chain ->
-        val requestBuilder = chain.request().newBuilder()
-        val token = TokenManager.token
+        val request = chain.request()
+        val path = request.url.encodedPath
+        val requestBuilder = request.newBuilder()
 
-        if (!token.isNullOrEmpty()) {
-            requestBuilder.addHeader("Authorization", "Bearer $token")
+        // 只有当不是登录或注册请求时，才添加 Token
+        if (!path.contains("/api/auth/login") && !path.contains("/api/auth/register")) {
+            val token = TokenManager.token
+            if (!token.isNullOrEmpty()) {
+                requestBuilder.addHeader("Authorization", "Bearer $token")
+            }
         }
-
         chain.proceed(requestBuilder.build())
     }
 
