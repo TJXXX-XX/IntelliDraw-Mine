@@ -346,6 +346,10 @@ async def solve_problem(
                                     video_tasks[task_id]["status"] = "error"
                                 break
                                 
+                            # 🛑 增加兼容性：如果传进来的是 DifyResult 对象，主动帮它包一层字典
+                            if hasattr(msg, "steps") and not isinstance(msg, dict):
+                                msg = {"steps": msg}
+                                
                             if isinstance(msg, dict):
                                 # 处理状态更新（前端会显示在 Loading 界面）
                                 if "status" in msg:
@@ -364,6 +368,16 @@ async def solve_problem(
                                     real_title = _extract_title(final_dify_result.analysis)
                                     video_tasks[task_id]["problemTitle"] = real_title
                                     print(f"[Stream] 解题步骤生成完成，标题已生成: {real_title}")
+                                    
+                                    # 获取原始题目文本和解析后的答案文本
+                                    raw_question = search_text or final_dify_result.analysis
+                                    # 将步骤列表合并成一个长文本作为助教的参考答案
+                                    full_answer_text = "\n".join([f"步骤{s.stepNumber}: {s.stepText}" for s in current_steps])
+                                    
+                                    # 【核心修改点】：实时更新 AI 助教的上下文
+                                    from services.ai_tutor_service import ai_tutor_service
+                                    ai_tutor_service.set_context(raw_question, full_answer_text)
+                                    print(f"[AI助教] 已同步新题目的上下文")
                                     
                                     # 核心：拿到步骤瞬间立刻落库，不要等视频！
                                     if question_id is None:
@@ -681,13 +695,37 @@ async def _render_interactive_background_wait_json(
         )
 
 
-@router.get("/video/status/{task_id}", response_model=SolutionResponse)
-async def get_video_status(task_id: str):
+# 导入缓存相关库
+import time
+from functools import lru_cache
+from fastapi import Request
+
+# 缓存装饰器：按0.5秒粒度缓存相同task_id的请求
+@lru_cache(maxsize=1000)
+def _get_cached_video_status(task_id: str, cache_ts: float):
+    """获取缓存的视频状态"""
     if task_id not in video_tasks:
-        raise HTTPException(status_code=404, detail="任务不存在")
+        return None
 
     task = video_tasks[task_id]
     i_task = interactive_tasks.get(task_id, {})
+    
+    return {
+        "task": task,
+        "i_task": i_task
+    }
+
+@router.get("/video/status/{task_id}", response_model=SolutionResponse)
+async def get_video_status(task_id: str, request: Request):
+    # 按0.5秒粒度缓存
+    cache_ts = round(time.time() / 0.5) * 0.5
+    cached_data = _get_cached_video_status(task_id, cache_ts)
+    
+    if cached_data is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    task = cached_data["task"]
+    i_task = cached_data["i_task"]
     
     # 关键：这里返回全量模型，Steps 只要后台更新了，这里就能查到
     return SolutionResponse(
@@ -705,12 +743,23 @@ async def get_video_status(task_id: str):
 
 
 
-@router.get("/interactive/status/{task_id}", response_model=InteractiveStatusResponse)
-async def get_interactive_status(task_id: str):
+# 缓存装饰器：按0.5秒粒度缓存相同task_id的交互状态请求
+@lru_cache(maxsize=1000)
+def _get_cached_interactive_status(task_id: str, cache_ts: float):
+    """获取缓存的交互状态"""
     if task_id not in interactive_tasks:
+        return None
+    return interactive_tasks[task_id]
+
+@router.get("/interactive/status/{task_id}", response_model=InteractiveStatusResponse)
+async def get_interactive_status(task_id: str, request: Request):
+    # 按0.5秒粒度缓存
+    cache_ts = round(time.time() / 0.5) * 0.5
+    task = _get_cached_interactive_status(task_id, cache_ts)
+    
+    if task is None:
         raise HTTPException(status_code=404, detail="Interactive task not found")
 
-    task = interactive_tasks[task_id]
     return InteractiveStatusResponse(
         taskId=task_id,
         status=task["status"],

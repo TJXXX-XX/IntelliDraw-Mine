@@ -25,26 +25,33 @@ class AITutorService:
         self._current_question = question
         self._current_answer = answer
 
-    async def chat_with_ai(self, user_message: str, conversation_id: str = None) -> Dict[str, Any]:
+    async def chat_with_ai(self, user_message: str, question_id: str = None, conversation_id: str = None) -> Dict[str, Any]:
         try:
-            question, answer = self._get_question_answer()
+            if question_id:
+                # 从数据库查询该题目的 question_text 和 solution_steps
+                from database import SessionLocal
+                from models import db_models
+                db = SessionLocal()
+                q = db.query(db_models.QuestionBank).filter_by(id=question_id).first()
+                if q:
+                    question, answer = q.problem_text, q.solution_steps
+                else:
+                    question, answer = self._get_question_answer()
+                db.close()
+            else:
+                question, answer = self._get_question_answer()
             return await self._call_dify_api(user_message, question, answer, conversation_id)
         except Exception as exc:
             print(f"AI助教服务异常: {exc}")
             return self._get_fallback_response(user_message, conversation_id)
 
     def _get_question_answer(self) -> tuple[str, str]:
+        # 如果 solve.py 已经同步了数据，直接返回
         if self._current_question and self._current_answer:
             return self._current_question, self._current_answer
 
-        question = "在正方体 ABCD-A1B1C1D1 中，E 是 CC1 的中点。求证：AC1 平行平面 BDE。"
-        answer = """解题步骤：
-1. 连接 AC 与 BD 于点 O
-2. 连接 OE
-3. 证明 AC1 平行 OE
-4. 根据线面平行判定定理推出 AC1 平行平面 BDE
-5. 因此 AC1 平行平面 BDE"""
-        return question, answer
+        # 只有在完全没有数据时才返回兜底（建议这里可以改为报错或返回空，提示用户先搜题）
+        return "请先拍照搜题", "暂无答案详情"
 
     async def _call_dify_api(
         self,

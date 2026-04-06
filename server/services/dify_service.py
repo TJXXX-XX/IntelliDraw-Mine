@@ -9,6 +9,7 @@ import time
 from typing import Optional, Tuple, Any, Dict
 
 import httpx
+from tenacity import retry, stop_after_attempt, wait_exponential
 
 from config import DIFY_API_KEY, DIFY_BASE_URL
 from models.schemas import DifyResult
@@ -139,6 +140,8 @@ class DifyService:
             print(f"Dify upload failed: {exc}")
             return None
 
+    # 添加重试机制：最多重试3次，等待时间指数增长（2秒、4秒、8秒）
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
     async def _run_workflow(self, file_id: str) -> Tuple[Optional[str], Optional[DifyResult]]:
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -204,6 +207,8 @@ class DifyService:
             print(f"Dify request failed: {exc}")
             raise Exception(f"Dify workflow request failed: {exc}")
 
+    # 添加重试机制：最多重试3次，等待时间指数增长（2秒、4秒、8秒）
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
     async def solve_problem_stream(
         self,
         image_data: bytes,
@@ -335,7 +340,8 @@ class DifyService:
 
             if not manim_sent: await manim_code_queue.put(None)
             if not interactive_sent: await interactive_json_queue.put(None)
-            if not steps_sent: await steps_queue.put(None)
+            # 🛑 修复 3：去掉 if not steps_sent 的限制，确保流断开时一定发 None
+            await steps_queue.put(None)
 
         except Exception as exc:
             print(f"[DifyStream] failed: {exc}")
@@ -348,7 +354,11 @@ class DifyService:
                 fallback = self._create_fallback_result(str(exc))
                 if fallback is None:
                     fallback = DifyResult(analysis="解析失败", steps=[], final_answer="")
-                await steps_queue.put(fallback)
+                # 🛑 修复 1：包装成 dict，否则 solve.py 会忽略它
+                await steps_queue.put({"steps": fallback, "status": "AI 生成超时或失败"})
+            
+            # 🛑 修复 2：极其重要！必须发出 None 结束信号，打破死锁
+            await steps_queue.put(None) 
             raise
 
     def _parse_workflow_outputs(self, outputs: dict) -> Tuple[Optional[str], DifyResult]:

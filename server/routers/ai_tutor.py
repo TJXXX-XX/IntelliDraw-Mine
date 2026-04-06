@@ -15,6 +15,7 @@ class ChatRequest(BaseModel):
     """AI助教聊天请求"""
     user_message: str
     conversation_id: Optional[str] = None
+    question_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -39,6 +40,7 @@ async def chat_with_ai_tutor(request: ChatRequest):
         # 调用AI助教服务
         result = await ai_tutor_service.chat_with_ai(
             user_message=request.user_message,
+            question_id=request.question_id,
             conversation_id=request.conversation_id
         )
         
