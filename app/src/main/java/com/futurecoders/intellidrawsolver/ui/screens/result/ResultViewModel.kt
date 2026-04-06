@@ -90,10 +90,10 @@ class ResultViewModel(
 
     private fun solveProblem(imageUri: Uri) {
         viewModelScope.launch {
-            uiState = ResultUiState.Loading("正在上传题目...")
+            // 关键：在任何 UI 变动前先清理
+            InteractiveTaskManager.clearAll() 
+            uiState = ResultUiState.Loading("正在上传题目并唤醒 AI...")
             try {
-                // 新的解题开始前清理旧的 3D 状态，避免主界面按钮复用到错误 JSON
-                InteractiveTaskManager.clearAll()
 
                 val context = getApplication<Application>().applicationContext
                 val inputStream = context.contentResolver.openInputStream(imageUri)
@@ -118,6 +118,11 @@ class ResultViewModel(
                 val normalizedResponse = normalizeSolutionResponse(
                     response.copy(solutionVideoUrl = normalizeVideoUrl(response.solutionVideoUrl))
                 )
+
+                // 收到初始响应后，再次检查是否有缓存 JSON
+                if (!response.interactiveJson.isNullOrBlank()) {
+                    InteractiveTaskManager.interactiveJson = response.interactiveJson
+                }
 
                 // ====== 核心修改区 1：强制保持 Loading 直到拿到步骤 ======
                 if (normalizedResponse.solutionSteps.isEmpty()) {
@@ -146,7 +151,7 @@ class ResultViewModel(
                     videoState = VideoLoadState.Ready(normalizedResponse.solutionVideoUrl)
                 }
             } catch (e: Exception) {
-                uiState = ResultUiState.Error(e.message ?: "未知网络错误")
+                uiState = ResultUiState.Error("网络连接超时，请检查网络设置")
             }
         }
     }
@@ -156,46 +161,33 @@ class ResultViewModel(
 
         viewModelScope.launch {
             var retryCount = 0
-            // 极大增加重试次数，确保至少能等 3~5 分钟
-            val maxRetries = 300  
+            // 设置为 600 次，配合后续的 3-5 秒延迟，最长可等待 30-50 分钟，绝对覆盖后端渲染时间
+            val maxRetries = 600  
 
             while (retryCount < maxRetries) {
                 try {
-                    // 动态退避策略：
-                    // 如果还没拿到解题步骤，说明 Dify 还在推流，轮询快一点（800ms）
-                    // 如果已经拿到了解题步骤（进入了 Success 页面），说明目前纯在等后台的视频渲染，轮询慢一点（3秒），减轻服务器压力并延长总等待时间
-                    val currentDelay = if (uiState is ResultUiState.Loading) 800L else 3000L
+                    // 优化后的延迟策略：
+                    // 1. 还没拿到步骤时（Dify 运行中）：1秒轮询一次，保证流式体验
+                    // 2. 已经有步骤，单纯等渲染：5秒轮询一次，减少服务器 QPS 压力并延长手机待机时间
+                    val currentDelay = if (uiState is ResultUiState.Loading) 1000L else 5000L
                     delay(currentDelay)
                     
+                    // 检查协程是否依然活跃（防止页面关闭后继续请求）
+                    if (!kotlinx.coroutines.isActive) return@launch
+
                     val response = RetrofitInstance.api.getVideoStatus(taskId)
-                    Log.d("ResultViewModel", "轮询结果: 视频状态=${response.videoStatus}, 步骤数量=${response.solutionSteps.size}")
+                    Log.d("ResultViewModel", "轮询进度: $retryCount, 状态=${response.videoStatus}")
                     
-                    // 1. 更新 UI 上的步骤列表 (流式感来源)
+                    // --- 更新 UI 步骤 (流式加载效果) ---
                     if (response.solutionSteps.isNotEmpty()) {
-                        val currentState = uiState
-                        if (currentState is ResultUiState.Loading) {
-                            // 【修复关键】：如果之前是 Loading，说明这是第一次拿到步骤，立马切入真正的答题界面！
+                        if (uiState is ResultUiState.Loading) {
                             uiState = ResultUiState.Success(normalizeSolutionResponse(response))
                         } else {
-                            // 如果已经是 Success，就静默更新步骤内容
                             updateSolutionSteps(response)
                         }
-                    } else {
-                        // 如果步骤还是空的，说明后端还在走节点，把后端的 message（存在 problemTitle 里）拿出来展示
-                        if (uiState is ResultUiState.Loading) {
-                            uiState = ResultUiState.Loading(response.problemTitle)
-                        }
                     }
-                    
-                    // 2. 更新标题
-                    updateProblemTitle(response.problemTitle)
-                    
-                    // 3. 检查 3D 组件是否就绪
-                    if (response.interactiveStatus == "ready" && !response.interactiveJson.isNullOrBlank()) {
-                        InteractiveTaskManager.interactiveJson = response.interactiveJson
-                    }
-                    
-                    // 4. 检查视频是否完成
+
+                    // --- 视频状态分发 ---
                     when (response.videoStatus) {
                         "ready" -> {
                             val normalizedVideoUrl = normalizeVideoUrl(response.solutionVideoUrl)
@@ -203,32 +195,31 @@ class ResultViewModel(
                                 videoState = VideoLoadState.Ready(normalizedVideoUrl)
                                 updateVideoUrl(normalizedVideoUrl)
                             } else {
-                                videoState = VideoLoadState.Error("视频地址为空")
+                                videoState = VideoLoadState.Error("视频生成成功但地址无效")
                             }
-                            return@launch
+                            return@launch // 成功后退出轮询
                         }
 
                         "error" -> {
-                            videoState = VideoLoadState.Error("视频加载失败")
-                            return@launch
+                            videoState = VideoLoadState.Error("后台视频渲染脚本执行失败")
+                            return@launch // 明确错误后退出
                         }
 
                         "rendering" -> {
-                            // 保持视频加载状态，如果是 3 秒一跳，用户至少可以等 15 分钟不超时
-                            videoState = VideoLoadState.Loading(50)  
+                            // 动态更新进度条，让用户知道“还没死”
+                            val fakeProgress = (retryCount % 99) // 简单的循环进度暗示
+                            videoState = VideoLoadState.Loading(fakeProgress)
                         }
                     }
 
                     retryCount++
                 } catch (e: Exception) {
-                    Log.e("ResultViewModel", "轮询失败: ${e.message}", e)
-                    // 出错时慢一点重试
-                    delay(2000)
+                    Log.e("ResultViewModel", "网络波动，自动重试: ${e.message}")
+                    delay(3000) // 网络报错后多等一会儿
                     retryCount++
                 }
             }
-
-            videoState = VideoLoadState.Error("视频加载超时，请稍后刷新重试")
+            videoState = VideoLoadState.Error("视频生成任务超时，请稍后在历史记录中查看")
         }
     }
     
@@ -425,6 +416,13 @@ class ResultViewModel(
             .replace("\\\"", "\"")
             .replace("\\/", "/")
             .trim()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        Log.d("ResultViewModel", "清理当前题目的交互数据缓存")
+        // 离开页面时清理单例缓存，防止内存泄漏或干扰下一题
+        InteractiveTaskManager.clearAll()
     }
 }
 
