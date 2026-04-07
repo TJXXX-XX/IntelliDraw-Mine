@@ -365,7 +365,7 @@ class DifyService:
         print(f"Parsing workflow outputs. keys={list(outputs.keys())}")
 
         manim_code = outputs.get("manim_code", "") or None
-        answer_data = outputs.get("ANSWER", "") or outputs.get("answer", "")
+        answer_data = self._pick_first_present(outputs, ("ANSWER", "answer", "result", "text"))
 
         json_result = self._parse_answer_payload(answer_data)
         if json_result:

@@ -21,6 +21,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlin.math.max
+import kotlinx.coroutines.isActive
 
 class ResultViewModel(
     application: Application,
@@ -173,7 +174,7 @@ class ResultViewModel(
                     delay(currentDelay)
                     
                     // 检查协程是否依然活跃（防止页面关闭后继续请求）
-                    if (!kotlinx.coroutines.isActive) return@launch
+                    if (!isActive) return@launch
 
                     val response = RetrofitInstance.api.getVideoStatus(taskId)
                     Log.d("ResultViewModel", "轮询进度: $retryCount, 状态=${response.videoStatus}")
@@ -343,7 +344,7 @@ class ResultViewModel(
         ).find(normalized)?.groupValues?.getOrNull(1)?.let { analysis ->
             val cleaned = cleanupStepText(unescapeJsonLikeText(analysis))
             if (cleaned.isNotBlank()) {
-                extracted += "题目分析\n$cleaned"
+                extracted += "知识点\n$cleaned"
             }
         }
 
@@ -384,6 +385,7 @@ class ResultViewModel(
         var text = unescapeJsonLikeText(raw)
             .replace(Regex("^解题步骤\\s*\\d+\\s*"), "")
             .replace(Regex("\"(analysis|steps|title|content|final_answer)\"\\s*:\\s*"), "")
+            .replace(Regex("(?m)^\\s*[\\{\\}\\[\\],]+\\s*$"), "")
             .replace(Regex("\\$\\$(.*?)\\$\\$", RegexOption.DOT_MATCHES_ALL), "$1")
             .replace(Regex("(?<![A-Za-z])n(?=(\\\\|[A-Z\\u4e00-\\u9fa5]))"), "\n")
             .replace("\\(", "")
@@ -405,7 +407,7 @@ class ResultViewModel(
             .replace("\n ", "\n")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
-            .trim('"', ',', '，')
+            .trim('"', ',', '，', '{', '}', '[', ']', ':')
     }
 
     private fun unescapeJsonLikeText(raw: String): String {

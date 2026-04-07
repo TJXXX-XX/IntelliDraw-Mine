@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-DIFY_API_KEY = os.getenv("DIFY_API_KEY", "app-ifm1bLgl71QVmSNDPjaXRj0Z")
+DIFY_API_KEY = os.getenv("DIFY_API_KEY", "app-CIlLsbFrNLJSkmId3XPccw7Z")
 DIFY_BASE_URL = os.getenv("DIFY_BASE_URL", "https://api.dify.ai/v1")
 AI_TUTOR_API_KEY = os.getenv("AI_TUTOR_API_KEY", "app-IPbEszbfrBhyolORsLNiaTG2")
 

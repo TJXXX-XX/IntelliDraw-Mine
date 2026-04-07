@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Dify 配置 - 解题工作流
-DIFY_API_KEY = os.getenv("DIFY_API_KEY", "app-ifm1bLgl71QVmSNDPjaXRj0Z")
+DIFY_API_KEY = os.getenv("DIFY_API_KEY", "app-CIlLsbFrNLJSkmId3XPccw7Z")
 DIFY_BASE_URL = os.getenv("DIFY_BASE_URL", "https://api.dify.ai/v1")
 
 # Dify 配置 - AI助教

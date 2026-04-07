@@ -363,6 +363,7 @@ async def solve_problem(
                                     final_dify_result = msg["steps"]
                                     current_steps = _convert_steps(final_dify_result.steps)
                                     video_tasks[task_id]["steps"] = current_steps
+                                    print(f"[Stream] 已写入解题步骤到 video_tasks, step_count={len(current_steps)}")
                                     
                                     # 替换为真实的题目标题
                                     real_title = _extract_title(final_dify_result.analysis)
@@ -773,9 +774,13 @@ def _convert_steps(dify_steps) -> List[SolutionStep]:
     steps: List[SolutionStep] = []
     try:
         for index, step in enumerate(dify_steps, start=1):
-            title = _clean_latex(getattr(step, "title", ""))
-            content = _clean_latex(getattr(step, "content", ""))
-            step_text = "\n".join(part for part in [title, content] if part).strip()
+            raw_title = getattr(step, "title", "")
+            raw_content = getattr(step, "content", "")
+            title = _normalize_step_fragment(raw_title)
+            content = _normalize_step_fragment(raw_content)
+            display_title = _extract_step_title(title, content)
+            display_content = _remove_leading_title(content, display_title)
+            step_text = "\n".join(part for part in [display_title, display_content] if part).strip()
             steps.append(
                 SolutionStep(
                     stepNumber=index,
@@ -788,6 +793,50 @@ def _convert_steps(dify_steps) -> List[SolutionStep]:
         return []
 
     return steps
+
+
+def _normalize_step_fragment(text: str) -> str:
+    cleaned = _clean_latex(text or "")
+    cleaned = cleaned.replace("\\n", "\n").replace('\\"', '"')
+    cleaned = re.sub(r'"\s*(analysis|steps|title|content|final_answer)\s*"\s*:\s*', "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[\{\}\[\],]+\s*$", "", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip().strip('"').strip()
+
+
+def _extract_step_title(title: str, content: str) -> str:
+    candidate_lines: List[str] = []
+    for source in (title, content):
+        if not source:
+            continue
+        for raw_line in source.splitlines():
+            line = raw_line.strip().strip('"').strip(",")
+            if not line:
+                continue
+            if re.fullmatch(r"[\{\}\[\],:]+", line):
+                continue
+            if any(token in line for token in ('"analysis"', '"steps"', '"title"', '"content"')):
+                continue
+            line = re.sub(r"^(解题步骤|步骤)\s*\d+\s*", "", line)
+            candidate_lines.append(line)
+
+    if not candidate_lines:
+        return ""
+
+    first_line = candidate_lines[0]
+    if len(first_line) > 28:
+        return first_line[:28].rstrip("，。；：,: ") + "..."
+    return first_line
+
+
+def _remove_leading_title(content: str, title: str) -> str:
+    if not content:
+        return ""
+    lines = [line.strip() for line in content.splitlines()]
+    non_empty_lines = [line for line in lines if line]
+    if title and non_empty_lines and non_empty_lines[0] == title:
+        non_empty_lines = non_empty_lines[1:]
+    return "\n".join(non_empty_lines).strip()
 
 
 def _clean_latex(text: str) -> str:
