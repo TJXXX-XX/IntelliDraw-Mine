@@ -284,11 +284,11 @@ async def solve_problem(
 
         # 生成统一的任务 ID
         task_id = str(uuid.uuid4())[:8]
-        
+
         # 初始化全局状态字典
         video_tasks[task_id] = {
-            "status": "rendering", 
-            "steps": [], 
+            "status": "rendering",
+            "steps": [],
             "problemTitle": "AI 正在思考...",
             "progress": 0,
             "video_url": None,
@@ -298,12 +298,12 @@ async def solve_problem(
             "public_base_url": public_base_url,
         }
         interactive_tasks[task_id] = {
-            "status": "rendering", 
+            "status": "rendering",
             "interactive_json": None,
             "progress": 0,
             "message": "Waiting for Dify JSON_GENERATOR...",
         }
-        
+
         # 异步启动 Dify 流，但不 await 它
         steps_queue = asyncio.Queue()
         manim_code_queue = asyncio.Queue()
@@ -327,172 +327,156 @@ async def solve_problem(
                 print(f"[DifyStream] task finished with error: {exc}")
 
         dify_stream_task.add_done_callback(_consume_task_result)
-        
+
         # 启动后台消费者，负责把 Queue 里的东西塞进视频和交互任务状态中
         async def update_task_status_from_queues(task_id, steps_queue, manim_code_queue, interactive_json_queue):
-            try:
-                # 1. 独立任务：监听状态和解题步骤
-                async def listen_for_steps():
-                    question_id = None
-                    final_dify_result = None
-                    
+            # ---------------------------------------------------------
+            # 协程 1: 独立监听步骤 (QUESTION_SOLVER)
+            # ---------------------------------------------------------
+            async def listen_for_steps():
+                question_id = None
+                final_dify_result = None
+
+                try:
                     while True:
+                        msg = await steps_queue.get()
+                        if msg is None: break
+
+                        if isinstance(msg, dict):
+                            if "status" in msg:
+                                # 仅在无步骤时更新标题作为 Loading 提示
+                                if not video_tasks[task_id]["steps"]:
+                                    video_tasks[task_id]["problemTitle"] = msg["status"]
+
+                            if "steps" in msg:
+                                final_dify_result = msg["steps"]
+                                
+                                # ======= 新增：打印原始解题步骤信息 ======= 
+                                print("\n" + "="*30 + " DIFY 原始解析结果 " + "="*30) 
+                                print(f"【分析内容】: {final_dify_result.analysis[:200]}...") 
+                                print(f"【步骤总数】: {len(final_dify_result.steps)}") 
+                                for idx, s in enumerate(final_dify_result.steps): 
+                                    # 假设 s 有 content 属性，根据你 Dify 返回的对象结构调整 
+                                    content = getattr(s, 'content', '无内容') 
+                                    print(f"  - 原始步骤 {idx+1}: {content[:100]}...") 
+                                print("="*75 + "\n") 
+                                # ========================================
+                                
+                                current_steps = _convert_steps(final_dify_result.steps)
+                                video_tasks[task_id]["steps"] = current_steps
+                                video_tasks[task_id]["problemTitle"] = _extract_title(final_dify_result.analysis)
+                                # 立即落库保存步骤
+                                if question_id is None:
+                                    steps_json = json.dumps([{"stepNumber": s.stepNumber, "stepText": s.stepText, "videoTimestamp": s.videoTimestamp} for s in current_steps], ensure_ascii=False)
+                                    vec_json = json.dumps(target_vec.tolist()) if target_vec is not None and vector_service.available else None
+
+                                    db_session = SessionLocal()
+                                    try:
+                                        new_question = db_models.QuestionBank(
+                                            problem_text=search_text or final_dify_result.analysis,
+                                            problem_title=video_tasks[task_id]["problemTitle"],
+                                            solution_steps=steps_json,
+                                            video_url="",
+                                            image_url=_static_url(f"/static/images/{image_filename}", base_url=public_base_url),
+                                            problem_vector=vec_json,
+                                        )
+                                        db_session.add(new_question)
+                                        db_session.commit()
+                                        db_session.refresh(new_question)
+                                        question_id = new_question.id
+                                        video_tasks[task_id]["question_id"] = question_id
+
+                                        new_history = db_models.UserHistory(user_id=current_user.id, question_id=question_id)
+                                        db_session.add(new_history)
+                                        db_session.commit()
+                                        print(f"[DB] 步骤保存成功，question_id={question_id}")
+                                    except Exception as exc:
+                                        db_session.rollback()
+                                        print(f"[DB Error] {exc}")
+                                    finally:
+                                        db_session.close()
+                except Exception as e:
+                    print(f"[Step Error] {e}")
+
+            # ---------------------------------------------------------
+            # 协程 2: 独立监听 3D 交互 (JSON_GENERATOR)
+            # ---------------------------------------------------------
+            async def listen_for_json():
+                try:
+                    # 独立等待，不受 Manim 超时影响
+                    interactive_json = await interactive_json_queue.get()
+                    if interactive_json:
+                        print(f"[Stream] 成功获取 3D JSON，立即解锁前端交互按钮！")
+                        interactive_tasks[task_id].update({
+                            "status": "ready",
+                            "progress": 100,
+                            "interactive_json": interactive_json,
+                            "message": "3D 交互已就绪",
+                        })
+                        # 尝试异步关联到数据库
+                        # 等待步骤落库后，把 3D 数据也更新到对应的题目上
+                        # 由于步骤和JSON是独立的，这里需要等待步骤完成
+                        # 但为了保持独立性，我们不等待步骤完成，而是稍后更新
+                        db_session = SessionLocal()
                         try:
-                            msg = await asyncio.wait_for(steps_queue.get(), timeout=2.0)
-                            if msg is None: 
-                                # 检查步骤列表是否为空，如果为空则设为错误状态
-                                if len(video_tasks[task_id]["steps"]) == 0:
-                                    print(f"[Stream] 未收到任何解题步骤，设置状态为 error")
-                                    video_tasks[task_id]["status"] = "error"
-                                break
-                                
-                            # 🛑 增加兼容性：如果传进来的是 DifyResult 对象，主动帮它包一层字典
-                            if hasattr(msg, "steps") and not isinstance(msg, dict):
-                                msg = {"steps": msg}
-                                
-                            if isinstance(msg, dict):
-                                # 处理状态更新（前端会显示在 Loading 界面）
-                                if "status" in msg:
-                                    # 只有在还没真正出步骤之前，才用状态覆盖 problemTitle
-                                    if len(video_tasks[task_id]["steps"]) == 0:
-                                        video_tasks[task_id]["problemTitle"] = msg["status"]
-                                        print(f"[Stream] 状态更新 -> {msg['status']}")
+                            # 查找已创建的题目记录并更新
+                            question = db_session.query(db_models.QuestionBank).filter_by(id=video_tasks[task_id]["question_id"]).first()
+                            if question:
+                                question.interactive_json = interactive_json
+                                db_session.commit()
+                        except Exception as e:
+                            print(f"[JSON DB Error] {e}")
+                        finally:
+                            db_session.close()
+                    else:
+                        interactive_tasks[task_id]["status"] = "error"
+                except Exception as e:
+                    print(f"[JSON Error] {e}")
+                    interactive_tasks[task_id]["status"] = "error"
 
-                                # 处理真正生成的步骤
-                                if "steps" in msg:
-                                    final_dify_result = msg["steps"]
-                                    current_steps = _convert_steps(final_dify_result.steps)
-                                    video_tasks[task_id]["steps"] = current_steps
-                                    print(f"[Stream] 已写入解题步骤到 video_tasks, step_count={len(current_steps)}")
-                                    
-                                    # 替换为真实的题目标题
-                                    real_title = _extract_title(final_dify_result.analysis)
-                                    video_tasks[task_id]["problemTitle"] = real_title
-                                    print(f"[Stream] 解题步骤生成完成，标题已生成: {real_title}")
-                                    
-                                    # 获取原始题目文本和解析后的答案文本
-                                    raw_question = search_text or final_dify_result.analysis
-                                    # 将步骤列表合并成一个长文本作为助教的参考答案
-                                    full_answer_text = "\n".join([f"步骤{s.stepNumber}: {s.stepText}" for s in current_steps])
-                                    
-                                    # 【核心修改点】：实时更新 AI 助教的上下文
-                                    from services.ai_tutor_service import ai_tutor_service
-                                    ai_tutor_service.set_context(raw_question, full_answer_text)
-                                    print(f"[AI助教] 已同步新题目的上下文")
-                                    
-                                    # 核心：拿到步骤瞬间立刻落库，不要等视频！
-                                    if question_id is None:
-                                        steps_json = json.dumps([{"stepNumber": s.stepNumber, "stepText": s.stepText, "videoTimestamp": s.videoTimestamp} for s in current_steps], ensure_ascii=False)
-                                        vec_json = json.dumps(target_vec.tolist()) if target_vec is not None and vector_service.available else None
-                                        
-                                        db_session = SessionLocal()
-                                        try:
-                                            new_question = db_models.QuestionBank(
-                                                problem_text=search_text or final_dify_result.analysis,
-                                                problem_title=real_title,
-                                                solution_steps=steps_json,
-                                                video_url="",
-                                                image_url=_static_url(f"/static/images/{image_filename}", base_url=public_base_url),
-                                                problem_vector=vec_json,
-                                            )
-                                            db_session.add(new_question)
-                                            db_session.commit()
-                                            db_session.refresh(new_question)
-                                            question_id = new_question.id
-                                            video_tasks[task_id]["question_id"] = question_id
-                                            
-                                            new_history = db_models.UserHistory(user_id=current_user.id, question_id=question_id)
-                                            db_session.add(new_history)
-                                            db_session.commit()
-                                            print(f"[DB] 步骤保存成功，question_id={question_id}")
-                                        except Exception as exc:
-                                            db_session.rollback()
-                                            print(f"[DB Error] {exc}")
-                                        finally:
-                                            db_session.close()
+            # ---------------------------------------------------------
+            # 协程 3: 独立监听视频 (Manim_Coder)
+            # ---------------------------------------------------------
+            async def listen_for_manim():
+                try:
+                    # 调大超时到 120s，防止 Manim 节点慢导致的超时
+                    manim_code = await asyncio.wait_for(manim_code_queue.get(), timeout=120.0)
+                    if manim_code:
+                        video_tasks[task_id]["message"] = "正在启动 Manim 渲染..."
 
-                        except asyncio.TimeoutError:
-                            if video_tasks[task_id]["status"] != "rendering":
-                                break
-                                 
-                    return question_id
+                        video_url = await manim_service.render_video(manim_code, public_base_url)
+                        status = "ready" if video_url else "error"
+                        video_tasks[task_id].update({
+                            "status": status,
+                            "video_url": video_url or manim_service.get_mock_video_url(public_base_url)
+                        })
+                        # 尝试更新数据库
+                        db_session = SessionLocal()
+                        try:
+                            # 查找已创建的题目记录并更新
+                            question = db_session.query(db_models.QuestionBank).filter_by(id=video_tasks[task_id]["question_id"]).first()
+                            if question:
+                                question.video_url = video_url or manim_service.get_mock_video_url(public_base_url)
+                                db_session.commit()
+                        except Exception as e:
+                            print(f"[Video DB Error] {e}")
+                        finally:
+                            db_session.close()
+                except asyncio.TimeoutError:
+                    print(f"[Video Timeout] Task {task_id}")
+                    video_tasks[task_id]["status"] = "error" # 仅标记视频错误，不影响 3D
+                except Exception as e:
+                    print(f"[Video Error] {e}")
+                    video_tasks[task_id]["status"] = "error" # 仅标记视频错误，不影响 3D
 
-                steps_task = asyncio.create_task(listen_for_steps())
+            # 启动三个任务，并行不悖
+            asyncio.create_task(listen_for_steps())
+            asyncio.create_task(listen_for_json())
+            asyncio.create_task(listen_for_manim())
 
-                # 2. 独立任务：监听 3D 交互 JSON (一拿到立马解锁，不跟视频掺和)
-                async def listen_for_json():
-                    try:
-                        interactive_json = await interactive_json_queue.get()
-                        if interactive_json:
-                            print(f"[Stream] 成功获取 3D JSON，立即解锁前端交互按钮！")
-                            interactive_tasks[task_id].update({
-                                "status": "ready",
-                                "progress": 100,
-                                "interactive_json": interactive_json,
-                                "message": "3D 交互已就绪",
-                            })
-                            # 等待步骤落库后，把 3D 数据也更新到对应的题目上
-                            question_id = await steps_task
-                            if question_id:
-                                db_session = SessionLocal()
-                                try:
-                                    question = db_session.query(db_models.QuestionBank).filter_by(id=question_id).first()
-                                    if question:
-                                        question.interactive_json = interactive_json
-                                        db_session.commit()
-                                finally:
-                                    db_session.close()
-                        else:
-                            # 拿到了 None (提取失败)，安全标记为 error，不报错
-                            interactive_tasks[task_id].update({"status": "error"})
-                    except Exception as e:
-                        print(f"[Stream Isolation] 3D JSON 监听任务出现异常，已安全拦截防止波及视频: {e}")
-                        interactive_tasks[task_id].update({"status": "error"})
-
-                # 3. 独立任务：监听视频代码并渲染
-                async def listen_for_manim():
-                    try:
-                        manim_code = await manim_code_queue.get()
-                        question_id = await steps_task
-                        if manim_code and question_id:
-                            video_tasks[task_id]["message"] = "正在渲染视频..."
-                            try:
-                                video_url = await manim_service.render_video(manim_code, public_base_url)
-                                if not video_url:
-                                    video_url = manim_service.get_mock_video_url(public_base_url)
-                                
-                                video_tasks[task_id].update({"status": "ready", "video_url": video_url})
-                                
-                                db_session = SessionLocal()
-                                try:
-                                    question = db_session.query(db_models.QuestionBank).filter_by(id=question_id).first()
-                                    if question:
-                                        question.video_url = video_url
-                                        db_session.commit()
-                                finally:
-                                    db_session.close()
-                            except Exception as exc:
-                                print(f"[Stream Isolation] 视频渲染阶段异常: {exc}")
-                                video_tasks[task_id].update({"status": "error", "video_url": manim_service.get_mock_video_url(public_base_url)})
-                        else:
-                            video_tasks[task_id].update({"status": "ready", "video_url": manim_service.get_mock_video_url(public_base_url)})
-                    except Exception as e:
-                        print(f"[Stream Isolation] 视频代码监听任务出现异常，已安全拦截: {e}")
-                        video_tasks[task_id].update({"status": "error", "video_url": manim_service.get_mock_video_url(public_base_url)})
-
-                # 齐头并进，谁先好谁就通知前端
-                await asyncio.gather(steps_task, listen_for_json(), listen_for_manim())
-
-            except Exception as exc:
-                print(f"[Background] 处理失败: {exc}")
-                import traceback
-                traceback.print_exc()
-                video_tasks[task_id].update({"status": "error"})
-                interactive_tasks[task_id].update({"status": "error"})
-        
         # 启动后台消费者任务
         asyncio.create_task(update_task_status_from_queues(task_id, steps_queue, manim_code_queue, interactive_json_queue))
-        
+
         # 5. 立即返回！
         print(f"[INFO] Returning immediately with task_id={task_id}")
         return SolutionResponse(
@@ -578,16 +562,22 @@ async def _render_video_background_wait_code(
         video_tasks[task_id]["message"] = "Waiting for Dify manim code..."
 
         manim_code = await manim_code_queue.get()
+        print(f"[BACKGROUND DEBUG] 从队列获取到Manim代码，任务ID: {task_id}")
+        print(f"[BACKGROUND DEBUG] Manim代码类型: {type(manim_code)}, 长度: {len(manim_code) if manim_code else 0}")
         if manim_code:
+            print(f"[BACKGROUND DEBUG] Manim代码预览 (前500字符):\n{manim_code[:500]}")
             video_tasks[task_id]["message"] = "Rendering video..."
             video_url = await manim_service.render_video(manim_code, public_base_url)
         else:
+            print(f"[BACKGROUND DEBUG] Manim代码为空")
             video_url = None
 
         if not video_url:
+            print(f"[BACKGROUND DEBUG] 视频渲染失败，使用备用视频")
             video_url = manim_service.get_mock_video_url(public_base_url)
             message = "Video render failed, using fallback video."
         else:
+            print(f"[BACKGROUND DEBUG] 视频渲染成功，URL: {video_url}")
             message = "Video rendered successfully."
 
         video_tasks[task_id].update(
@@ -710,7 +700,7 @@ def _get_cached_video_status(task_id: str, cache_ts: float):
 
     task = video_tasks[task_id]
     i_task = interactive_tasks.get(task_id, {})
-    
+
     return {
         "task": task,
         "i_task": i_task
@@ -721,13 +711,13 @@ async def get_video_status(task_id: str, request: Request):
     # 按0.5秒粒度缓存
     cache_ts = round(time.time() / 0.5) * 0.5
     cached_data = _get_cached_video_status(task_id, cache_ts)
-    
+
     if cached_data is None:
         raise HTTPException(status_code=404, detail="任务不存在")
 
     task = cached_data["task"]
     i_task = cached_data["i_task"]
-    
+
     # 关键：这里返回全量模型，Steps 只要后台更新了，这里就能查到
     return SolutionResponse(
         problemTitle=task.get("problemTitle", "AI 正在思考..."),
@@ -757,7 +747,7 @@ async def get_interactive_status(task_id: str, request: Request):
     # 按0.5秒粒度缓存
     cache_ts = round(time.time() / 0.5) * 0.5
     task = _get_cached_interactive_status(task_id, cache_ts)
-    
+
     if task is None:
         raise HTTPException(status_code=404, detail="Interactive task not found")
 

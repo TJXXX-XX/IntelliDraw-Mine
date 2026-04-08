@@ -88,8 +88,11 @@ fun AppNavHost(
                 navArgument("imageUri") { type = NavType.StringType; nullable = true; defaultValue = null },
                 navArgument("historyId") { type = NavType.StringType; nullable = true; defaultValue = "-1" }
             )
-        ) {
-            ResultScreen(onNavigateUp = { navController.navigateUp() })
+        ) {backStackEntry ->
+            ResultScreen(
+                onNavigateUp = { navController.navigateUp() },
+                savedStateHandle = backStackEntry.savedStateHandle
+            )
         }
 
         composable(Screen.Settings.route) {

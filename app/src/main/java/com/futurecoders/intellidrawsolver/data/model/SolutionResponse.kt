@@ -6,6 +6,9 @@ data class SolutionResponse(
     @SerializedName("problemTitle")
     val problemTitle: String,
 
+    @SerializedName("imageUrl")
+    val imageUrl: String? = null,
+    
     @SerializedName("solutionVideoUrl")
     val solutionVideoUrl: String? = null,  // 可选，视频可能还在渲染
 

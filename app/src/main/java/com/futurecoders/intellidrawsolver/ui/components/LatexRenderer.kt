@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.nio.charset.Charset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -56,7 +57,8 @@ fun InlineLatexText(
 }
 
 private fun buildKatexHtml(raw: String): String {
-    val body = splitIntoBlocks(raw).joinToString("") { block ->
+    val safeRaw = fixPossibleMojibakePerLine(fixPossibleMojibake(raw))
+    val body = splitIntoBlocks(safeRaw).joinToString("") { block ->
         when (block.kind) {
             BlockKind.TEXT -> """<p class="text">${toTextHtml(block.content)}</p>"""
             BlockKind.FORMULA -> {
@@ -193,6 +195,24 @@ private fun buildKatexHtml(raw: String): String {
         </body>
         </html>
     """.trimIndent()
+}
+
+private fun fixPossibleMojibake(input: String): String {
+    if (input.isBlank()) return input
+    val suspicious = Regex("[鍙鍚鍒鍔鍜鍞鍟鍢鍤鍥鍦鍧鍪鍩鍫鍬鍭鏄鏈鏉鏍鏁鏃鎴璁楠]").containsMatchIn(input)
+    if (!suspicious) return input
+    return try {
+        val repaired = String(input.toByteArray(Charset.forName("GBK")), Charsets.UTF_8)
+        val oldHan = input.count { it in '\u4e00'..'\u9fff' }
+        val newHan = repaired.count { it in '\u4e00'..'\u9fff' }
+        if (newHan >= oldHan) repaired else input
+    } catch (_: Exception) {
+        input
+    }
+}
+
+private fun fixPossibleMojibakePerLine(input: String): String {
+    return input.lineSequence().map { fixPossibleMojibake(it) }.joinToString("\n")
 }
 
 private fun splitIntoBlocks(raw: String): List<RenderBlock> {
@@ -353,7 +373,7 @@ private fun toFallbackFormulaHtml(input: String): String {
 }
 
 private fun toFallbackFormulaText(input: String): String {
-    var text = input
+    var text = normalizeLooseMath(input, forKatex = false)
         .replace("\r\n", "\n")
         .replace("\\n", "\n")
         .replace(Regex("(?<![A-Za-z])n(?=(\\\\|[A-Z\\u4e00-\\u9fa5]))"), "\n")
@@ -361,23 +381,6 @@ private fun toFallbackFormulaText(input: String): String {
         .replace("\\)", "")
         .replace("\\[", "")
         .replace("\\]", "")
-        .replace("\\overrightarrow", "→")
-        .replace("\\times", "×")
-        .replace("\\cdot", "·")
-        .replace("\\div", "÷")
-        .replace("\\neq", "≠")
-        .replace("\\leq", "≤")
-        .replace("\\geq", "≥")
-        .replace("\\perp", "⊥")
-        .replace("\\parallel", "∥")
-        .replace("\\theta", "θ")
-        .replace("\\alpha", "α")
-        .replace("\\beta", "β")
-        .replace("\\Delta", "Δ")
-        .replace("\\pi", "π")
-        .replace("\\tan", "tan")
-        .replace("\\sin", "sin")
-        .replace("\\cos", "cos")
         .replace("\\left", "")
         .replace("\\right", "")
         .replace("\\|", "|")
@@ -386,19 +389,14 @@ private fun toFallbackFormulaText(input: String): String {
         .replace("\\:", " ")
         .replace("\\!", "")
 
-    while (Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""").containsMatchIn(text)) {
-        text = text.replace(Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""")) {
-            "(${it.groupValues[1]})/(${it.groupValues[2]})"
-        }
-    }
-
-    text = text.replace(Regex("""\\sqrt\{([^{}]+)\}""")) { "√(${it.groupValues[1]})" }
     text = text.replace(Regex("[ ]{2,}"), " ")
     return text.trim()
 }
 
+
+
 private fun toKatexExpression(input: String): String {
-    var text = input
+    var text = normalizeLooseMath(input, forKatex = true)
         .replace("\r\n", "\n")
         .replace("\\n", "\n")
         .replace(Regex("(?<![A-Za-z])n(?=(\\\\|[A-Z\\u4e00-\\u9fa5]))"), "\n")
@@ -406,22 +404,6 @@ private fun toKatexExpression(input: String): String {
         .replace("\\)", "")
         .replace("\\[", "")
         .replace("\\]", "")
-        .replace("\u00D7", "\\times ")
-        .replace("\u00B7", "\\cdot ")
-        .replace("\u00F7", "\\div ")
-        .replace("\u22A5", "\\perp ")
-        .replace("\u2225", "\\parallel ")
-        .replace("\u2220", "\\angle ")
-        .replace("\u2264", "\\leq ")
-        .replace("\u2265", "\\geq ")
-        .replace("\u2260", "\\neq ")
-        .replace("\u03C0", "\\pi ")
-        .replace("\u03B1", "\\alpha ")
-        .replace("\u03B2", "\\beta ")
-        .replace("\u03B8", "\\theta ")
-        .replace("\u0394", "\\Delta ")
-        .replace("\u221E", "\\infty ")
-        .replace("\u00B1", "\\pm ")
         .replace("\\left", "")
         .replace("\\right", "")
         .replace("\\,", " ")
@@ -443,6 +425,58 @@ private fun toKatexExpression(input: String): String {
     }
     return text.replace(Regex("[ ]{2,}"), " ").trim()
 }
+
+
+
+private fun normalizeLooseMath(input: String, forKatex: Boolean): String {
+    var text = input
+
+    val greekLatex = mapOf(
+        "alpha" to "\\alpha",
+        "beta" to "\\beta",
+        "gamma" to "\\gamma",
+        "theta" to "\\theta",
+        "lambda" to "\\lambda",
+        "pi" to "\\pi",
+    )
+    val greekUnicode = mapOf(
+        "alpha" to "\u03B1",
+        "beta" to "\u03B2",
+        "gamma" to "\u03B3",
+        "theta" to "\u03B8",
+        "lambda" to "\u03BB",
+        "pi" to "\u03C0",
+    )
+
+    text = text.replace(
+        Regex("(?i)\\b(sin|cos|tan|cot|sec|csc)\\s*\\\\?(alpha|beta|gamma|theta|lambda|pi)(?![a-z])")
+    ) { m ->
+        val trig = m.groupValues[1].lowercase()
+        val g = m.groupValues[2].lowercase()
+        if (forKatex) "\\$trig ${greekLatex[g] ?: "\\alpha"}" else "$trig${greekUnicode[g] ?: "\u03B1"}"
+    }
+
+    text = text.replace(Regex("(?i)\\\\vec\\s*\\{\\s*([A-Za-z][A-Za-z0-9_]*)\\s*\\}")) { m ->
+        if (forKatex) "\\overrightarrow{${m.groupValues[1]}}" else "\u2192${m.groupValues[1]}"
+    }
+    text = text.replace(Regex("(?i)\\bvec\\s*([A-Za-z][A-Za-z0-9_]*)\\b")) { m ->
+        if (forKatex) "\\overrightarrow{${m.groupValues[1]}}" else "\u2192${m.groupValues[1]}"
+    }
+
+    text = text.replace(Regex("(?i)\\\\sqrt\\s*\\{\\s*([^{}\\s]+)\\s*\\}")) { m ->
+        if (forKatex) "\\sqrt{${m.groupValues[1]}}" else "\u221A${m.groupValues[1]}"
+    }
+    // Also handle compact forms like: 3sqrt12, Asqrtx
+    text = text.replace(Regex("(?i)sqrt\\s*([A-Za-z0-9_]+)")) { m ->
+        if (forKatex) "\\sqrt{${m.groupValues[1]}}" else "\u221A${m.groupValues[1]}"
+    }
+    text = text.replace(Regex("(?i)\\bsqrt\\s*([A-Za-z0-9_]+)\\b")) { m ->
+        if (forKatex) "\\sqrt{${m.groupValues[1]}}" else "\u221A${m.groupValues[1]}"
+    }
+
+    return text
+}
+
 
 private fun convertPseudoMatrix(input: String): String {
     var text = input
@@ -668,8 +702,16 @@ private fun convertSimpleFractionsToLatex(input: String): String {
         }
     }
 
+    val plainFractionRegex = Regex("""(?<![\\\w}])([A-Za-z0-9_]+)\s*/\s*([A-Za-z0-9_]+)(?![\w{])""")
+    while (plainFractionRegex.containsMatchIn(text)) {
+        text = text.replace(plainFractionRegex) {
+            "\\frac{${it.groupValues[1]}}{${it.groupValues[2]}}"
+        }
+    }
+
     return text
 }
+
 
 private fun repairCommonFormulaMistakes(input: String): String {
     var text = input
