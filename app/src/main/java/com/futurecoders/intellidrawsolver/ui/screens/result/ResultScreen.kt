@@ -660,7 +660,7 @@ fun SuccessWithBottomTabs(
 
                 // 只要 interactiveStatus 是 ready 且 JSON 存在即解锁，不被 videoStatus 绑架
 
-                val is3DReady = solution.interactiveStatus == "ready" && !solution.interactiveJson.isNullOrBlank()
+                val canOpen3D = !solution.interactiveJson.isNullOrBlank() || !solution.interactiveTaskId.isNullOrBlank()
 
 
 
@@ -668,7 +668,7 @@ fun SuccessWithBottomTabs(
 
                     onClick = {
 
-                        if (!is3DReady) {
+                        if (!canOpen3D) {
 
                             Toast.makeText(context, "3D渲染中，请稍后...", Toast.LENGTH_SHORT).show()
 
@@ -679,6 +679,7 @@ fun SuccessWithBottomTabs(
                         val intent = Intent(context, com.futurecoders.intellidrawsolver.InteractiveActivity::class.java)
 
                         intent.putExtra("interactiveJson", solution.interactiveJson)
+                        intent.putExtra("interactiveTaskId", solution.interactiveTaskId)
 
                         context.startActivity(intent)
 
@@ -688,7 +689,7 @@ fun SuccessWithBottomTabs(
 
                     colors = ButtonDefaults.buttonColors(
 
-                        containerColor = if (is3DReady) TechBlue else Color.LightGray
+                        containerColor = if (canOpen3D) TechBlue else Color.LightGray
 
                     )
 
