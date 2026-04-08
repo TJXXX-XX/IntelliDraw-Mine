@@ -48,59 +48,49 @@
 
     // 功能：颜色智能保护 + 实时坐标
     function createLabel(name, x, y, color = "#000000") {
-    // 1. 颜色标准化处理：处理数字 0xff8800 或 字符串 "0xff8800"
-    let finalColor = color;
+        let finalColor = color;
+        if (typeof color === 'number') finalColor = '#' + color.toString(16).padStart(6, '0');
+        else if (typeof color === 'string' && color.startsWith('0x')) finalColor = '#' + color.substring(2);
 
-    // 如果是数字格式，转为标准的 CSS 十六进制字符串
-    if (typeof color === 'number') {
-        finalColor = '#' + color.toString(16).padStart(6, '0');
+        const colorStr = String(finalColor).toLowerCase();
+        if (colorStr === '#ffffff' || colorStr === '#fff') finalColor = '#000000';
+
+        const text = `${name}(${Number(x).toFixed(2)}, ${Number(y).toFixed(2)})`;
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        
+        // 减小画布尺寸以配合较小的字号 
+        canvas.width = 512; 
+        canvas.height = 128; 
+
+        // 绘制文字：缩小字号 (原来是 80px，现在改用 50px) 
+        ctx.fillStyle = finalColor; 
+        ctx.font = 'Bold 50px Arial'; 
+        ctx.textAlign = 'center'; // 改为居中，方便控制偏移 
+        ctx.textBaseline = 'middle'; 
+        
+        // 增加一个微弱的半透明发光底色，防止重叠时彻底看不清 
+        ctx.shadowColor = "rgba(255,255,255,0.8)"; 
+        ctx.shadowBlur = 10; 
+        ctx.fillText(text, 256, 64); 
+
+        const texture = new THREE.CanvasTexture(canvas); 
+        const spriteMaterial = new THREE.SpriteMaterial({ map: texture, depthTest: false }); 
+        const sprite = new THREE.Sprite(spriteMaterial); 
+
+        // 【关键修改】：调整标签相对于点的位置 
+        // 原来是 (0.7, 0.7)，现在改为 (0.3, 0.4)，让标签紧贴坐标点 
+        sprite.position.set(0.3, 0.4, 0.05); 
+        
+        // 【关键修改】：减小 Sprite 整体缩放 (原来是 3.5, 0.85) 
+        // 现在的 1.8 能够保证文字清晰且不占太大空间 
+        sprite.scale.set(1.8, 0.45, 1); 
+        
+        sprite.renderOrder = 3000; 
+        sprite.name = "label_" + name; 
+        return sprite; 
     }
-    // 如果是字符串且以 0x 开头，将其转换为 # 开头，否则 Canvas 不识别
-    else if (typeof color === 'string' && color.startsWith('0x')) {
-        finalColor = '#' + color.substring(2);
-    }
-
-    // 2. 反色逻辑：如果是白色，在白色背景下改用黑色显示
-    const colorStr = String(finalColor).toLowerCase();
-    if (colorStr === '#ffffff' || colorStr === '#fff' || colorStr === '0xffffff') {
-        finalColor = '#000000';
-    }
-
-    // 3. 构建坐标文本
-    const text = `${name}(${Number(x).toFixed(2)}, ${Number(y).toFixed(2)})`;
-
-    // 4. 优化画布分辨率（提高一倍宽高，解决手机端文字发虚、模糊的问题）
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    canvas.width = 1024;  // 原来是 512
-    canvas.height = 256; // 原来是 128
-
-    // 5. 绘制文字
-    ctx.fillStyle = finalColor;
-    ctx.font = 'Bold 80px Arial'; // 配合高分辨率画布调大字号
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, 20, 128);
-
-    // 6. 生成 Sprite
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.minFilter = THREE.LinearFilter; // 抗锯齿优化
-
-    const spriteMaterial = new THREE.SpriteMaterial({
-        map: texture,
-        depthTest: false
-    });
-
-    const sprite = new THREE.Sprite(spriteMaterial);
-
-    // 7. 设置位置与缩放（保持比例，避免文字拉伸变形）
-    sprite.position.set(0.7, 0.7, 0.05);
-    sprite.scale.set(3.5, 0.85, 1);
-    sprite.renderOrder = 3000;
-    sprite.name = "label_" + name;
-
-    return sprite;
-}
 
     function drawExplicitAxes(size = 20) {
         const axisGroup = new THREE.Group();
@@ -196,23 +186,52 @@
                 const sym = data.symmetry || "none"; // none, x, y, origin
 
                 const drawBranch = (sx, sy) => {
-                    let pts =[];
-                    for (let x = range[0]; x <= range[1] + 0.02; x += 0.02) {
-                        let curX = Math.min(x, range[1]);
+    let pts = [];
+    const step = 0.02;
+    
+    // 【关键修复】：根据 sx 的正负，动态确定计算时的实际 x 轴走向 
+    // 确保无论镜像与否，我们都从 range 的左端点扫到右端点 
+    for (let x = range[0]; x <= range[1] + (step / 2); x += step) {
+        let curX = Math.min(x, range[1]);
+        
+        try {
+            // 我们始终计算原始定义的 x 对应的 y 值 
+            // 然后在 push 到 pts 时再应用 sx 和 sy 的变换 
+            let rawY = mathExp.evaluate({ x: curX });
+            
+            let y;
+            
+            // 修改点：更加鲁棒的数值提取，确保边界闭合 
+            if (rawY === null || rawY === undefined) {
+                y = 0;
+            } else if (typeof rawY === 'object' && rawY.isComplex) {
+                y = rawY.re; // 强制取实部 
+            } else {
+                y = Number(rawY);
+            }
+            
+            // 如果 y 非常小，强制归零（防止 sqrt(0.0000001) 这种抖动） 
+            if (Math.abs(y) < 1e-6) y = 0;
 
-                        let rawY = mathExp.evaluate({x: curX * sx});
-                        let y = (rawY && rawY.isComplex) ? rawY.re : rawY;
-                        y *= sy;
+            // 应用镜像变换：sx 作用于 x 坐标，sy 作用于 y 坐标 
+            let finalX = curX * sx;
+            let finalY = y * sy;
 
-                        if (isFinite(y) && !isNaN(y) && Math.abs(y) < span * 10) {
-                            pts.push(new THREE.Vector3(curX, y, 0.02));
-                        } else if (pts.length > 1) {
-                            scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
-                            pts =[];
-                        }
-                    }
-                    if (pts.length > 1) scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
-                };
+            if (isFinite(finalY) && !isNaN(finalY) && Math.abs(finalY) < span * 10) {
+                pts.push(new THREE.Vector3(finalX, finalY, 0.02));
+            } else if (pts.length > 1) {
+                scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+                pts = [];
+            }
+        } catch (e) {
+            console.warn("计算坐标出错:", e);
+        }
+    }
+    
+    if (pts.length > 1) {
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+    }
+};
 
                 drawBranch(1, 1); // 基础支
                 if (sym === "x" || sym === "origin") drawBranch(1, -1);
@@ -267,7 +286,18 @@
                 if (l.id) objectsMap[l.id] = line;
             });
 
-            if (config.interactive_script) scriptRunner = new Function('mouse', 'objs', 'm', 'THREE', 'scene', 'createLabel', config.interactive_script);
+            if (config.interactive_script) {
+                // 注入常用的 Math 函数到作用域，防止后端脚本漏写 m. 或 Math.
+                const wrappedScript = `
+                    const { max, min, sqrt, pow, abs, sin, cos, PI } = m;
+                    try {
+                        ${config.interactive_script}
+                    } catch(e) {
+                        console.error("交互脚本执行报错:", e);
+                    }
+                `;
+                scriptRunner = new Function('mouse', 'objs', 'm', 'THREE', 'scene', 'createLabel', wrappedScript);
+            }
             autoFocus();
         } catch (e) {
             console.error(e);
