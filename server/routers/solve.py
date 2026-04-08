@@ -619,7 +619,7 @@ async def _render_video_background_wait_code(
 async def _render_interactive_background_wait_json(
     task_id: str,
     interactive_json_queue: "asyncio.Queue[Optional[str]]",
-    question_id: int | None = None,
+    question_id: Optional[int] = None,
 ):
     """
     Wait for JSON_GENERATOR output, then mark interactive task ready.
