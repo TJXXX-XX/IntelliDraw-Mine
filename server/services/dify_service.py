@@ -258,113 +258,99 @@ class DifyService:
                             continue
 
                         event_type = event_data.get("event", "")
+
+                        # 新增：打印节点开始，确认 Dify 的执行路径
+                        if event_type == "node_started":
+                            node_t = event_data.get("data", {}).get("title")
+                            print(f"[DifyStream] 节点开始运行: {node_t}")
                         
-                        # ---------------------------------------------------------
-                        # 【核心修改区】不再处理 text_chunk，全靠 node_finished
-                        # ---------------------------------------------------------
-                        if event_type == "node_finished":
+                        elif event_type == "node_finished":
                             node_title, outputs = self._extract_node_title_and_outputs(event_data)
-                            print(f"[DifyStream] 节点完成: {node_title}")
+                            print(f"[DifyStream] 节点完成事件: {node_title} | Outputs keys: {list(outputs.keys())}")
 
-                            # 1. 视觉解析节点完成
-                            if node_title == "Vision_Parser":
-                                await steps_queue.put({"status": "图片解析成功，正在调用 AI 生成解题步骤..."})
+                            # 1. 步骤解析
+                            if node_title == node_steps_title:
+                                val = self._pick_first_present(outputs, ("text", "ANSWER", "answer", "result"))
+                                if val:
+                                    res = self._parse_answer_payload(val)
+                                    await steps_queue.put({"status": "解题步骤生成完毕！", "steps": res})
+                                    steps_sent = True
+                                    print(f"[DifyStream] 已发送步骤数据")
 
-                            # 2. 解题步骤节点完成
-                            elif node_title == node_steps_title:
-                                answer_payload = self._pick_first_present(outputs, ("text", "ANSWER", "answer", "result"))
-                                if answer_payload is not None:
-                                    dify_result = self._parse_answer_payload(answer_payload)
-                                    if dify_result:
-                                        # 将结果打包成字典发送
-                                        await steps_queue.put({"status": "解题步骤生成完毕！", "steps": dify_result})
-                                        steps_sent = True
-
-                            # 3. 坐标生成节点完成（过渡状态）
-                            elif node_title == "Coordinate_Solver":
-                                await steps_queue.put({"status": "逻辑推导完成，正在构建 3D 空间交互模型..."})
-
-                            # 4. 3D JSON 节点完成
-                            is_interactive_node = (
-                                node_title == node_interactive_title
-                                or (isinstance(node_title, str) and "json" in node_title.lower())
-                                or (isinstance(node_title, str) and "JSON" in node_title)
-                            )
-                            if is_interactive_node and not interactive_sent:
-                                # 【统一逻辑 第一步】：同样优先从 "text" 取值！完全复刻解题步骤的取值器
-                                interactive_payload = self._pick_first_present(outputs, ("text", "result", "output", "json"))
-                                
-                                # 【统一逻辑 第二步】：防空判断
-                                if interactive_payload is not None:
-                                    # 【统一逻辑 第三步】：调用专属提取器进行强力容错解析 (剥离 markdown, 截取 {} 等)
-                                    interactive_json = self._extract_valid_interactive_json(interactive_payload)
-                                    
-                                    # 【统一逻辑 第四步】：解析成功则入队点亮，失败则扔出 None 阻断异常
-                                    if interactive_json:
-                                        await interactive_json_queue.put(interactive_json)
+                            # 2. 3D 解析
+                            elif node_title == node_interactive_title or (node_title and "json" in node_title.lower()):
+                                val = self._pick_first_present(outputs, ("text", "result", "json"))
+                                if val:
+                                    i_json = self._extract_valid_interactive_json(val)
+                                    if i_json:
+                                        await interactive_json_queue.put(i_json)
                                         interactive_sent = True
-                                        await steps_queue.put({"status": "3D 交互数据生成成功，即将解锁引擎..."})
-                                        print(f"[DifyStream] 成功提取 3D JSON 数据")
-                                        print(f"[DEBUG] 3D JSON 内容: {interactive_json}")
+                                        await steps_queue.put({"status": "3D 交互模型已就绪"})
+                                        print(f"[DifyStream] 已发送 3D JSON")
+
+                            # 3. Manim 解析
+                            elif node_title == "Manim_Coder":
+                                val = outputs.get("manim_code") or outputs.get("text") or outputs.get("result")
+                                print(f"[DifyStream DEBUG] Manim_Coder 输出值类型: {type(val)}, 长度: {len(val) if val else 0}")
+                                if val:
+                                    print(f"[DifyStream DEBUG] Manim_Coder 输出预览 (前200字符): {str(val)[:200]}")
+                                    is_valid = self.is_valid_manim_code(val)
+                                    print(f"[DifyStream DEBUG] Manim 代码校验结果: {is_valid}")
+                                    if is_valid:
+                                        await manim_code_queue.put(val)
+                                        manim_sent = True
+                                        await steps_queue.put({"status": "动画生成中..."})
+                                        print(f"[DifyStream] 已发送 Manim 代码")
                                     else:
-                                        print(f"[DifyStream] 3D JSON 提取失败或格式错误，安全跳过此节点")
-                                        await interactive_json_queue.put(None)
-                                        interactive_sent = True
+                                        print(f"[DifyStream DEBUG] Manim 代码校验失败，可能不是有效的 Manim 代码")
+                                else:
+                                    print(f"[DifyStream DEBUG] Manim_Coder 输出值为空")
+
+                            # 4. 辅助状态
+                            elif node_title == "Vision_Parser":
+                                await steps_queue.put({"status": "图片解析完成，正在计算逻辑..."})
+                            
+                            # 5. 视频渲染代码输出节点
+                            elif node_title == "视频渲染代码输出":
+                                print(f"[DifyStream DEBUG] 视频渲染代码输出节点: Outputs keys: {list(outputs.keys())}")
+                                val = outputs.get("manim_code") or outputs.get("text") or outputs.get("result")
+                                print(f"[DifyStream DEBUG] 视频渲染代码输出值类型: {type(val)}, 长度: {len(val) if val else 0}")
+                                if val:
+                                    print(f"[DifyStream DEBUG] 视频渲染代码输出预览 (前200字符): {str(val)[:200]}")
+                                    is_valid = self.is_valid_manim_code(val)
+                                    print(f"[DifyStream DEBUG] 视频渲染代码校验结果: {is_valid}")
+                                    if is_valid and not manim_sent:
+                                        await manim_code_queue.put(val)
+                                        manim_sent = True
+                                        await steps_queue.put({"status": "动画生成中..."})
+                                        print(f"[DifyStream] 已从视频渲染代码输出节点发送 Manim 代码")
 
                         elif event_type == "workflow_finished":
-                            workflow_outputs = event_data.get("data", {}).get("outputs", {}) or {}
-                            manim_code, dify_result = self._parse_workflow_outputs(workflow_outputs)
-
-                            if not steps_sent and dify_result:
-                                await steps_queue.put({"steps": dify_result})
-                                steps_sent = True
-
-                            if not manim_sent:
-                                await manim_code_queue.put(manim_code)
-                                manim_sent = True
-
-                            if not interactive_sent:
-                                interactive_payload = self._pick_first_present(workflow_outputs, ("result", "text"))
-                                interactive_json = self._extract_valid_interactive_json(interactive_payload)
-                                await interactive_json_queue.put(interactive_json)
-                                interactive_sent = True
-                                if interactive_json:
-                                    print(f"[DifyStream] 从 workflow_finished 中成功提取 3D JSON 数据")
-                                    print(f"[DEBUG] workflow_finished 3D JSON 内容: {interactive_json}")
-                            
-                            await steps_queue.put(None) # 发送结束标记
+                            print(f"[DifyStream] 工作流整体结束。状态: steps={steps_sent}, 3d={interactive_sent}, manim={manim_sent}")
+                            # 发送 None 结束 solve.py 中的监听协程
+                            await steps_queue.put(None)
                             break
 
                         elif event_type == "error":
                             raise Exception(event_data.get("message", "Workflow error"))
 
+            # 确保所有队列最终都有信号，防止前端死锁
             if not manim_sent: await manim_code_queue.put(None)
             if not interactive_sent: await interactive_json_queue.put(None)
-            # 🛑 修复 3：去掉 if not steps_sent 的限制，确保流断开时一定发 None
             await steps_queue.put(None)
 
         except Exception as exc:
-            print(f"[DifyStream] failed: {exc}")
-            # ...异常处理保持不变...
-            if not manim_sent:
-                await manim_code_queue.put(None)
-            if not interactive_sent:
-                await interactive_json_queue.put(None)
-            if not steps_sent:
-                fallback = self._create_fallback_result(str(exc))
-                if fallback is None:
-                    fallback = DifyResult(analysis="解析失败", steps=[], final_answer="")
-                # 🛑 修复 1：包装成 dict，否则 solve.py 会忽略它
-                await steps_queue.put({"steps": fallback, "status": "AI 生成超时或失败"})
-            
-            # 🛑 修复 2：极其重要！必须发出 None 结束信号，打破死锁
-            await steps_queue.put(None) 
-            raise
+            print(f"[DifyStream] 发生异常: {exc}")
+            # 异常时的安全信号释放
+            await steps_queue.put(None)
+            await manim_code_queue.put(None)
+            await interactive_json_queue.put(None)
 
     def _parse_workflow_outputs(self, outputs: dict) -> Tuple[Optional[str], DifyResult]:
         print(f"Parsing workflow outputs. keys={list(outputs.keys())}")
 
-        manim_code = outputs.get("manim_code", "") or None
+        # 增加更多可能的 key 尝试
+        manim_code = self._pick_first_present(outputs, ("manim_code", "code", "Manim_Coder_text", "text", "result")) or None
         answer_data = self._pick_first_present(outputs, ("ANSWER", "answer", "result", "text"))
 
         json_result = self._parse_answer_payload(answer_data)
@@ -378,7 +364,19 @@ class DifyService:
 
     def _parse_answer_payload(self, answer_data) -> DifyResult:
         try:
+            # 如果 data 是字符串且包含 solution 关键字，先尝试 json.loads
+            if isinstance(answer_data, str) and '"solution"' in answer_data:
+                try:
+                    temp_data = json.loads(answer_data)
+                    if "solution" in temp_data:
+                        answer_data = temp_data["solution"]
+                except: pass
+
             if isinstance(answer_data, dict):
+                # 核心容错：如果 Dify 返回 {"solution": {"analysis":...}}
+                if "solution" in answer_data and isinstance(answer_data["solution"], dict):
+                    answer_data = answer_data["solution"]
+                
                 print(f"[DEBUG] 原生解题步骤 JSON (dict): {json.dumps(answer_data, ensure_ascii=False)[:200]}...")
                 return DifyResult(**answer_data)
 
@@ -425,6 +423,14 @@ class DifyService:
         """修复LaTeX反斜杠转义问题"""
         # 将非JSON转义符的单反斜杠转换为双反斜杠
         return re.sub(r'\\(?![\\"/bfnrtu])', r'\\\\', json_str)
+
+    def is_valid_manim_code(self, code: str) -> bool:
+        """验证是否为有效的 Manim 代码"""
+        if not code or not isinstance(code, str):
+            return False
+        # Manim 代码必须包含类定义和 construct 方法
+        keywords = ["class ", "Scene):", "def construct(self):"]
+        return all(k in code for k in keywords)
 
     def _extract_json_from_string(self, text: str) -> Optional[DifyResult]:
         patterns = [

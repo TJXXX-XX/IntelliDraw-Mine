@@ -60,4 +60,5 @@ dist/
 *.old 
 *.orig 
 .cache/ 
-.pytest_cache/ 
+.pytest_cache/
+
