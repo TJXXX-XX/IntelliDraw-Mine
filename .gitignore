@@ -62,5 +62,3 @@ dist/
 .cache/ 
 .pytest_cache/
 
-#PrivateFiles
-local.properties
