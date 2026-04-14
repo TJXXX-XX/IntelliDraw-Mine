@@ -1,9 +1,0 @@
-# This file is used internally by FFMPEG.
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/3894263115_3073544842_2248284095.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_380252201_477118504.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_2828838547_1632130383.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_2468580685_3718473890.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_3138916049_2243050628.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_1724421544_2562140648.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/282826468_2357501386_542938680.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_a6ff885f/480p15/partial_movie_files/SolutionScene/3126562242_3246662641_115667313.mp4'

@@ -1,2 +1,0 @@
-# This file is used internally by FFMPEG.
-file 'file:C:/Users/18199/Desktop/IntelliDrawSolver/server/media/videos/scene_decc7c4f/480p15/partial_movie_files/SolutionScene/1028453062_4141849542_2440506504.mp4'

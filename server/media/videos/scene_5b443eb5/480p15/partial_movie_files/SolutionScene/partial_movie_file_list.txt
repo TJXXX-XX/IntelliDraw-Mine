@@ -1,5 +1,0 @@
-# This file is used internally by FFMPEG.
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_5b443eb5/480p15/partial_movie_files/SolutionScene/3894263115_2946372431_3724700299.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_5b443eb5/480p15/partial_movie_files/SolutionScene/282826468_2254115063_1696197645.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_5b443eb5/480p15/partial_movie_files/SolutionScene/282826468_1122333285_2787667358.mp4'
-file 'file:C:/IdeaProjects/IntelliDrawer/server/media/videos/scene_5b443eb5/480p15/partial_movie_files/SolutionScene/3126562242_3753719507_2937938438.mp4'
